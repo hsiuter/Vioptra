@@ -27,11 +27,9 @@ watermark, ads or account.
 
 ## Install
 
-There is no ready-made installer to download yet. When there is, it will be under
-[Releases](https://github.com/hsiuter/Vioptra/releases). Until then, [build it yourself](docs/development.md#building).
-
-1. Run the installer. It is not signed, so Windows may show “Windows protected your PC”; choose
-   **More info → Run anyway** if you trust where you got it.
+1. Download `Vioptra_0.1.0_x64-setup.exe` from [Releases](https://github.com/hsiuter/Vioptra/releases) and run it.
+   It is not signed, so Windows may show “Windows protected your PC”; choose **More info → Run anyway**.
+   To check the download first, compare `Get-FileHash` in PowerShell with the SHA-256 on the release page.
 2. Open Vioptra. If it offers to install the virtual camera, choose **Install** and allow the change.
 
 ### Connect by USB

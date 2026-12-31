@@ -12,6 +12,7 @@
     "resources": {
       "stage/vioptra_source.dll": "vioptra_source.dll",
       "stage/adb/*": "adb/",
+      "stage/THIRD-PARTY.txt": "THIRD-PARTY.txt",
       "../../LICENSE": "LICENSE.txt",
       "../../NOTICE": "NOTICE.txt"
     },

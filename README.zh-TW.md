@@ -26,10 +26,9 @@
 
 ## 安裝
 
-目前還沒有現成的安裝檔可以下載，之後會放在 [Releases](https://github.com/hsiuter/Vioptra/releases)。
-在那之前，請[自行編譯](docs/development.md#building)（英文說明）。
-
-1. 執行安裝檔。安裝檔沒有數位簽章，Windows 可能會顯示「Windows 已保護您的電腦」。確認檔案來源可信後，按「**其他資訊 → 仍要執行**」。
+1. 到 [Releases](https://github.com/hsiuter/Vioptra/releases) 下載 `Vioptra_0.1.0_x64-setup.exe` 並執行。
+   安裝檔沒有數位簽章，Windows 可能會顯示「Windows 已保護您的電腦」，請按「**其他資訊 → 仍要執行**」。
+   想先確認檔案完整，可以在 PowerShell 用 `Get-FileHash` 算出 SHA-256，和發佈頁上的值比對。
 2. 開啟 Vioptra。如果畫面提示安裝虛擬攝影機，請按「**安裝**」並允許變更。
 
 ### 用 USB 連線

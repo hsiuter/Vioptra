@@ -11,3 +11,5 @@ authors, licensed under the Apache License, Version 2.0.
 The installer includes the Android Debug Bridge (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll) from the
 Android Open Source Project (https://android.googlesource.com/platform/packages/modules/adb),
 Copyright (C) The Android Open Source Project, licensed under the Apache License, Version 2.0.
+
+The licences of all other parts are listed in THIRD-PARTY.txt, which the installer puts next to the program.
