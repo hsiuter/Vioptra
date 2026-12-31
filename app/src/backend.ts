@@ -48,20 +48,22 @@ function fake(): Backend {
   const q = new URLSearchParams(location.search);
   const phase = (q.get("phase") ?? "live") as Phase;
   const live = phase === "live";
+  const en = q.get("lang") === "en";
   const fast = q.has("fast");
   let paired = q.has("wifi") || q.has("paired");
   let c: Config = {
     way: "auto", language: (q.get("lang") ?? "auto") as Language, camera: "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, lenses: "",
     controls: q.has("manual") ? { iso: "400", shutter: "8333333", focus: "3.3", wb: "5000" } : {},
-    profiles: [{ name: "會議", controls: {} }, { name: "夜間書桌", controls: { iso: "800" } }],
+    profiles: [{ name: en ? "Meeting" : "會議", controls: {} }, { name: en ? "Desk at night" : "夜間書桌", controls: { iso: "800" } }],
   };
+  const used = (k: string, auto: string) => (isNaN(Number(c.controls[k])) ? auto : c.controls[k]);
   const ranges = fast ? "" : "iso=50..3200 shutter_ns=49856..33333333 focus=0..10.0 wb=2000..10000 ";
   return {
     state: async () => ({
       phase, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), paired: paired,
       width: 1920, height: 1080, fps: live ? 29.97 : 0, mbps: q.has("slow") ? 5.8 : 24.6, slow: q.has("slow"), installed: !q.has("setup"),
       info: live ? `sensor_fps=30 ${ranges}ev=-2.0..2.0 zoom=0.6..10.0 lenses=0/back/23,1/front/25,2/back/13,3/front/30 torch=1` : "",
-      status: live ? "iso=1131 shutter_ns=16666666 frame_ns=33333333 focus=4.76 gains=1.43/2.17 zoom=1.0 ae=1 af=3 awb=1" : "",
+      status: live ? `iso=${used("iso", "1131")} shutter_ns=${used("shutter", "16666666")} frame_ns=33333333 focus=${used("focus", "4.76")} gains=1.43/2.17 zoom=1.0 ae=1 af=3 awb=1` : "",
     }),
     loadConfig: async () => c,
     setConfig: async (n) => { c = structuredClone(n); },

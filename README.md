@@ -1,50 +1,105 @@
 # Vioptra
 
-Open-source Android phone webcam for Windows 11, over USB or Wi-Fi. English and Traditional Chinese. Early prototype: 1080p and 4K
-at 30 fps with manual ISO, shutter, focus and white balance, or 1080p60 with automatic settings.
+**English** · [繁體中文](README.zh-TW.md)
 
-| Crate | What |
+Use your Android phone as a webcam on Windows 11, over USB or Wi-Fi. Free and open source, with no
+watermark, ads or account.
+
+![The Vioptra window: preview on the left, camera controls on the right](docs/images/window-en.png)
+
+<sub>Shown with a test picture.</sub>
+
+- **Up to 4K at 30 fps, or 1080p at 60 fps**, where the phone allows it.
+- **Appears as an ordinary camera** called “Vioptra” in Zoom, Teams, browsers and other apps. OBS is not needed.
+- **Manual ISO, shutter, focus and white balance**, set from the computer and saved in profiles.
+- **USB or encrypted Wi-Fi.** It reconnects by itself, and lowers the picture quality for a while when Wi-Fi is slow.
+- **Works with the phone locked.** The phone's camera is on only while an app or the preview uses it.
+
+> [!NOTE]
+> Vioptra is new, and so far tested on one phone (Samsung Galaxy S23+) and one computer. Reports about
+> other phones are very welcome in the [issues](https://github.com/hsiuter/Vioptra/issues).
+
+## You need
+
+- Windows 11
+- A phone with Android 12 or later
+- A USB data cable, also for the first Wi-Fi setup
+
+## Install
+
+There is no ready-made installer to download yet. When there is, it will be under
+[Releases](https://github.com/hsiuter/Vioptra/releases). Until then, [build it yourself](docs/development.md#building).
+
+1. Run the installer. It is not signed, so Windows may show “Windows protected your PC”; choose
+   **More info → Run anyway** if you trust where you got it.
+2. Open Vioptra. If it offers to install the virtual camera, choose **Install** and allow the change.
+
+### Connect by USB
+
+Nothing gets installed as an app on the phone.
+
+1. On the phone, open **Settings → About phone** and tap **Build number** seven times. On Samsung phones it is
+   under **Software information**.
+2. In **Developer options**, turn on **USB debugging**.
+3. Plug in the cable. When the phone asks, tick **Always allow** and tap **Allow**.
+4. In Zoom, Teams or your browser, choose **Vioptra** as the camera.
+
+### Connect by Wi-Fi
+
+1. Set up USB as above once; it is used to put the app on the phone.
+2. In Vioptra, open the settings with the gear button and choose **Pair phone**.
+3. Click **install it** in the first step shown there.
+4. With both devices on the same network, open Vioptra on the phone, tap **Scan code** and scan the code.
+5. Unplug the cable. From now on, open Vioptra on the phone whenever you want to use it.
+
+You can turn USB debugging off again if you only use Wi-Fi.
+
+## Compared with DroidCam
+
+DroidCam is mature and runs on more systems. Vioptra gives you more picture quality and control for free.
+
+| As a webcam on Windows | Vioptra | DroidCam |
+|---|---|---|
+| Price | Free, open source | Free with limits; Pro is paid |
+| Best picture without watermark | 4K | 480p free, 1080p with Pro |
+| Manual ISO, shutter, focus, white balance | Yes | Pro |
+| Saved camera settings | Yes, in profiles | Pro |
+| Ads | None | In the free version |
+| Microphone | **No** | Yes |
+| Rotate and mirror | **No** | Yes |
+| Phones | Android 12+ | Android and iPhone |
+| Computers | Windows 11 | Windows 10 and 11, Linux |
+
+<sub>From DroidCam's own pages on 1 January 2027: [Pro features](https://droidcam.app/pro-info.html),
+[help](https://droidcam.app/help/), [Google Play](https://play.google.com/store/apps/details?id=com.dev47apps.obsdroidcam).
+DroidCam also offers 4K with Pro through its OBS plugin.</sub>
+
+## Known limits
+
+- There is no sound. Use the computer's microphone or a headset.
+- Phones decide what they allow. The Galaxy S23+ does 60 fps only with automatic exposure, focus and white balance.
+- 4K needs an app that asks for it, or **Resolution** set to 4K. Most video calls send much less.
+
+## If something does not work
+
+| Problem | Try |
 |---|---|
-| `vioptra-ipc` | Shared-memory frame channel: 3 NV12 slots up to 4K, tear detection, disconnect detection |
-| `vioptra-source` | Media Foundation source DLL, loaded by the Windows camera service |
-| `vioptra-host` | `vioptra` command: install, stream the phone, run a test pattern, measure |
-| `app/` | The Vioptra window (Tauri + Vue): preview, controls, profiles, tray |
-| `android/src` | Camera and encoder on the phone. Over USB it runs through ADB; nothing is installed |
-| `android/app` | Phone app for Wi-Fi: pairing, foreground service, encrypted link |
+| Phone not found by USB | Unlock the phone and look for the USB debugging question. Some cables only charge; try another. |
+| Phone not found by Wi-Fi | Open Vioptra on the phone. Guest and office networks often keep devices apart; use USB there. |
+| “Vioptra” is not in an app's camera list | Restart that app. |
+| Another app is using the camera | Close the camera app on the phone. |
 
-```sh
-sh android/build.sh                      # first; needs a JDK and the Android SDK, see the script
-(cd app && pnpm install && pnpm build)
-cargo build --release --workspace --features vioptra-app/custom-protocol
-cargo test --release --workspace --features vioptra-app/custom-protocol
+## Privacy
 
-target/release/vioptra-app.exe  # the window; adb must be on PATH for now
-target/release/vioptra.exe selftest  # tests the camera DLL without installing it
-target/release/vioptra.exe install  # administrator terminal; the window can do this too
-target/release/vioptra.exe phone  # the same without a window; type "iso 400", "auto"...
-target/release/vioptra.exe probe  # measures the camera the way an app sees it
-```
+Video goes straight from the phone to your computer and never through a server. Over Wi-Fi it is
+encrypted, and only a phone and computer you have paired can connect.
+[How that works](docs/development.md#how-wi-fi-works).
 
-`vioptra.exe app` installs the phone app over USB and `vioptra.exe pair` pairs it; the window does both too.
-The first build creates `.keys/`, which signs the phone app. Keep it: phones refuse updates signed
-with another key.
+## Contributing
 
-### Wi-Fi bitrate
-
-When pictures start to queue on the network, the PC asks the phone for a lower bitrate and raises it
-again once they arrive on time (`flow.rs`). The chosen bitrate is the upper limit.
-
-### Wi-Fi security
-
-The pairing code holds a random 256-bit secret that never crosses the network. Video travels over TLS
-1.3, and each side proves that it knows the secret, bound to the certificate in use, before any
-picture or setting is sent. Windows keeps the secret encrypted for the current user.
-
-`sh build-installer.sh` does all of it and leaves an installer in `target/release/bundle/nsis/`.
-
-`pnpm dev` in `app/` shows the interface in a browser with made-up data; add `?manual`, `?fast`,
-`?phase=no_phone` or `?setup` for other states.
+[docs/development.md](docs/development.md) explains the code and how to build it.
 
 ## License
 
 [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for the parts that come from other projects.
+Vioptra is not affiliated with DroidCam.

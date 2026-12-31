@@ -1,0 +1,100 @@
+# Vioptra
+
+[English](README.md) · **繁體中文**
+
+把 Android 手機變成 Windows 11 的網路攝影機，可用 USB 或 Wi-Fi 連線。免費、開放原始碼，沒有浮水印和廣告，也不用註冊帳號。
+
+![Vioptra 視窗：左側是預覽，右側是鏡頭控制](docs/images/window-zh.png)
+
+<sub>圖中使用測試畫面。</sub>
+
+- **最高 4K 30 fps 或 1080p 60 fps**，實際依手機支援而定。
+- **就像一般的攝影機**：在 Zoom、Teams、瀏覽器等程式選擇「Vioptra」即可，不需要 OBS。
+- **手動調整 ISO、快門、對焦和白平衡**：直接在電腦上操作，還能存成設定檔。
+- **USB 或加密的 Wi-Fi**：斷線後會自動重新連線；Wi-Fi 較慢時會暫時降低畫質。
+- **手機鎖定時也能用**：只有在程式或預覽需要畫面時，才會開啟手機鏡頭。
+
+> [!NOTE]
+> Vioptra 還很新，目前只在一支手機（Samsung Galaxy S23+）和一台電腦上測試過。歡迎到
+> [Issues](https://github.com/hsiuter/Vioptra/issues) 回報其他手機的使用情況。
+
+## 使用需求
+
+- Windows 11
+- Android 12 以上的手機
+- 可傳輸資料的 USB 線（第一次設定 Wi-Fi 時也需要）
+
+## 安裝
+
+目前還沒有現成的安裝檔可以下載，之後會放在 [Releases](https://github.com/hsiuter/Vioptra/releases)。
+在那之前，請[自行編譯](docs/development.md#building)（英文說明）。
+
+1. 執行安裝檔。安裝檔沒有數位簽章，Windows 可能會顯示「Windows 已保護您的電腦」。確認檔案來源可信後，按「**其他資訊 → 仍要執行**」。
+2. 開啟 Vioptra。如果畫面提示安裝虛擬攝影機，請按「**安裝**」並允許變更。
+
+### 用 USB 連線
+
+手機上不會安裝任何 App。
+
+1. 在手機開啟「**設定 → 關於手機**」，連按七次「**版本號碼**」。Samsung 手機的版本號碼在「**軟體資訊**」裡。
+2. 到「**開發人員選項**」開啟「**USB 偵錯**」。
+3. 接上 USB 線。手機詢問時，勾選「**一律允許**」，再按「**允許**」。
+4. 在 Zoom、Teams 或瀏覽器的攝影機清單選擇「**Vioptra**」。
+
+### 用 Wi-Fi 連線
+
+1. 先照上面的步驟設定一次 USB，用來把 App 裝到手機。
+2. 在電腦的 Vioptra 按齒輪開啟設定，選「**配對手機**」。
+3. 按畫面第一步的「**安裝到手機**」。
+4. 確認手機和電腦在同一個網路，在手機開啟 Vioptra，按「**掃描 QR Code**」並掃描電腦畫面。
+5. 拔掉 USB 線。之後要使用時，在手機開啟 Vioptra 就會自動連線。
+
+如果只用 Wi-Fi，設定完成後可以關閉 USB 偵錯。
+
+## 和 DroidCam 比較
+
+DroidCam 發展較久，支援的系統也較多。Vioptra 則免費提供更高的畫質和更完整的手動控制。
+
+| 在 Windows 當網路攝影機 | Vioptra | DroidCam |
+|---|---|---|
+| 價格 | 免費、開放原始碼 | 免費版有限制，Pro 需付費 |
+| 無浮水印的最高畫質 | 4K | 免費版 480p，Pro 1080p |
+| 手動 ISO、快門、對焦、白平衡 | 有 | Pro |
+| 儲存鏡頭設定 | 有，可存成設定檔 | Pro |
+| 廣告 | 無 | 免費版有 |
+| 麥克風 | **不支援** | 支援 |
+| 旋轉與鏡像 | **不支援** | 支援 |
+| 手機 | Android 12 以上 | Android 和 iPhone |
+| 電腦 | Windows 11 | Windows 10、11 和 Linux |
+
+<sub>DroidCam 的資料來自其官方頁面（2027 年 1 月 1 日查閱）：[Pro 功能](https://droidcam.app/pro-info.html)、
+[說明](https://droidcam.app/help/)、[Google Play](https://play.google.com/store/apps/details?id=com.dev47apps.obsdroidcam)。
+DroidCam Pro 搭配 OBS 外掛時也支援 4K。</sub>
+
+## 目前的限制
+
+- 不會傳送聲音，請使用電腦的麥克風或耳機。
+- 可用的功能由手機決定。例如 Galaxy S23+ 在 60 fps 時，曝光、對焦和白平衡只能自動調整。
+- 要使用 4K，程式本身必須要求 4K，或把「**解析度**」設為 4K。大多數視訊會議實際傳送的畫質低得多。
+
+## 遇到問題時
+
+| 問題 | 可以試試 |
+|---|---|
+| USB 找不到手機 | 解鎖手機，看看是否正在詢問 USB 偵錯。有些線只能充電，請換一條。 |
+| Wi-Fi 找不到手機 | 在手機開啟 Vioptra。訪客或公司網路常會阻擋裝置互連，請改用 USB。 |
+| 程式的攝影機清單沒有「Vioptra」 | 重新啟動該程式。 |
+| 顯示其他 App 正在使用鏡頭 | 關閉手機上的相機 App。 |
+
+## 隱私
+
+影像直接從手機傳到電腦，不會經過任何伺服器。使用 Wi-Fi 時全程加密，只有配對過的手機和電腦才能連線。
+[運作方式](docs/development.md#how-wi-fi-works)（英文）。
+
+## 參與開發
+
+程式架構和編譯方式請見 [docs/development.md](docs/development.md)（英文）。
+
+## 授權
+
+[Apache-2.0](LICENSE)。來自其他專案的部分列在 [NOTICE](NOTICE)。Vioptra 與 DroidCam 沒有任何關係。

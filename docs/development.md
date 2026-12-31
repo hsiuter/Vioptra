@@ -1,0 +1,51 @@
+# Development
+
+| Part | What |
+|---|---|
+| `crates/vioptra-ipc` | Shared-memory frame channel: 3 NV12 slots up to 4K, tear detection, disconnect detection |
+| `crates/vioptra-source` | Media Foundation source DLL, loaded by the Windows camera service |
+| `crates/vioptra-host` | The engine, and the `vioptra` command: install, stream the phone, run a test pattern, measure |
+| `app/` | The Vioptra window (Tauri + Vue): preview, controls, profiles, tray |
+| `android/src` | Camera and encoder on the phone. Over USB it runs through ADB; nothing is installed |
+| `android/app` | Phone app for Wi-Fi: pairing, foreground service, encrypted link |
+
+## Building
+
+You need Windows 11, Rust (MSVC), Node with pnpm, a JDK (17 or later), a POSIX shell such as Git Bash,
+`adb` on `PATH`, and the Android SDK packages `platforms;android-36` and `build-tools;36.0.0` in
+`$ANDROID_HOME` or `.android-sdk/`.
+
+`sh build-installer.sh` builds everything and leaves an installer in `target/release/bundle/nsis/`.
+Step by step:
+
+```sh
+sh android/build.sh  # first: the PC program contains the phone's part
+(cd app && pnpm install && pnpm build)
+cargo build --release --workspace --features vioptra-app/custom-protocol
+cargo test --release --workspace --features vioptra-app/custom-protocol
+
+target/release/vioptra-app.exe  # the window
+target/release/vioptra.exe selftest  # tests the camera DLL without installing it
+target/release/vioptra.exe install  # administrator terminal; the window can do this too
+target/release/vioptra.exe phone  # the same without a window; type "iso 400", "auto"...
+target/release/vioptra.exe probe  # measures the camera the way an app sees it
+target/release/vioptra.exe app  # installs the phone app over USB
+target/release/vioptra.exe pair  # pairs it
+```
+
+The first build creates `.keys/`, which signs the phone app. Keep it: phones refuse updates signed
+with another key.
+
+`pnpm dev` in `app/` shows the interface in a browser with made-up data. Add `?manual`, `?fast`,
+`?slow`, `?wifi`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
+The texts of both languages are in `app/src/text.ts`.
+
+## How Wi-Fi works
+
+**Security.** The pairing code holds a random 256-bit secret that never crosses the network. Video
+travels over TLS 1.3, and each side proves that it knows the secret, bound to the certificate in use,
+before any picture or setting is sent. Windows keeps the secret encrypted for the current user.
+
+**Bitrate.** When pictures start to queue on the network, the PC asks the phone for a lower bitrate and
+raises it again once they arrive on time (`crates/vioptra-host/src/flow.rs`). The chosen bitrate is the
+upper limit.
