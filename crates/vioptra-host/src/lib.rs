@@ -4,6 +4,7 @@ mod flow;
 pub mod live;
 pub mod measure;
 pub mod pattern;
+pub mod orient;
 pub mod phone;
 pub mod settings;
 pub mod setup;

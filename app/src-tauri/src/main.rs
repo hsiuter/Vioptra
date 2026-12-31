@@ -10,6 +10,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use vioptra_host::live::{self, Control, Options, Way};
+use vioptra_host::orient::Turn;
 use vioptra_host::phone::Tools;
 use vioptra_host::{settings, setup, wifi};
 
@@ -31,6 +32,11 @@ struct Video {
     size: String,
     fps: u32,
     mbps: u32,
+    /// Missing in profiles saved before 0.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mirror: Option<bool>,
 }
 
 /// What the window edits and what is kept on disk.
@@ -46,6 +52,9 @@ struct Config {
     fps: u32,
     /// Megabits per second; 0 = chosen from the size.
     mbps: u32,
+    /// Degrees clockwise: 0, 90, 180 or 270.
+    rotate: u32,
+    mirror: bool,
     controls: Controls,
     profiles: Vec<Profile>,
     /// Lenses the phone listed last time, so they can be offered before the camera opens.
@@ -55,7 +64,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            language: "auto".into(), way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0,
+            language: "auto".into(), way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false,
             controls: Default::default(), profiles: vec![], lenses: String::new(),
         }
     }
@@ -73,8 +82,12 @@ impl Config {
         if self.camera.is_empty() || !self.camera.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err("invalid camera".into());
         }
+        if !matches!(self.rotate, 0 | 90 | 180 | 270) {
+            return Err(format!("unsupported rotation {}", self.rotate));
+        }
+        let turn = Turn { quarters: (self.rotate / 90) as u8, mirror: self.mirror };
         let mbps = (self.mbps > 0).then_some(self.mbps.min(200));
-        Ok(Options { way: self.way, camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true })
+        Ok(Options { way: self.way, camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true, turn })
     }
 }
 
@@ -326,7 +339,7 @@ mod tests {
 
     #[test]
     fn profiles_keep_the_lens_and_format() {
-        let video = Video { camera: "2".into(), size: "1920x1080".into(), fps: 60, mbps: 35 };
+        let video = Video { camera: "2".into(), size: "1920x1080".into(), fps: 60, mbps: 35, rotate: Some(90), mirror: Some(true) };
         let c = Config { profiles: vec![Profile { name: "a".into(), controls: Controls::new(), video: Some(video.clone()) }], ..Default::default() };
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.profiles[0].video, Some(video));
@@ -336,5 +349,14 @@ mod tests {
     fn older_profiles_still_load() {
         let c: Config = serde_json::from_str(r#"{"fps":60,"profiles":[{"name":"60","controls":{"ev":"-0.7"}}]}"#).unwrap();
         assert_eq!((c.profiles[0].name.as_str(), &c.profiles[0].video, c.fps), ("60", &None, 60));
+        let c: Config = serde_json::from_str(r#"{"profiles":[{"name":"b","controls":{},"video":{"camera":"0","size":"auto","fps":30,"mbps":0}}]}"#).unwrap();
+        assert_eq!(c.profiles[0].video.as_ref().map(|v| (v.rotate, v.mirror)), Some((None, None)));
+    }
+
+    #[test]
+    fn turning_is_checked() {
+        let turn = |rotate| Config { rotate, mirror: true, ..Default::default() }.options().map(|o| o.turn);
+        assert_eq!(turn(270), Ok(Turn { quarters: 3, mirror: true }));
+        assert!(turn(45).is_err() && turn(360).is_err());
     }
 }

@@ -91,8 +91,8 @@ const lensName = (l: { id: string; front: boolean; mm: number }) =>
 watch(() => info.value.lenses, (l) => { if (l && config.value && config.value.lenses !== l) config.value.lenses = l; });
 
 // ---- profiles
-const videoNow = (): Video => ({ camera: config.value!.camera, size: config.value!.size, fps: config.value!.fps, mbps: config.value!.mbps });
-const sameVideo = (v?: Video) => !v || (Object.keys(v) as (keyof Video)[]).every((k) => v[k] === config.value![k]);
+const videoNow = (): Video => ({ camera: config.value!.camera, size: config.value!.size, fps: config.value!.fps, mbps: config.value!.mbps, rotate: config.value!.rotate, mirror: config.value!.mirror });
+const sameVideo = (v?: Partial<Video>) => !v || (Object.keys(v) as (keyof Video)[]).every((k) => v[k] === config.value![k]);
 // Several can match; one that also names the lens and format says more than the others.
 const matches = computed(() => { const m = config.value!.profiles.filter(fits); const full = m.filter((p) => p.video); return full.length ? full : m; });
 const inUse = (p: Profile) => matches.value.includes(p);
@@ -105,7 +105,7 @@ function same(a: Record<string, string>, b: Record<string, string>) {
   };
   return [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) => value(a, k) === value(b, k));
 }
-function useProfile(c: Record<string, string>, video?: Video) {
+function useProfile(c: Record<string, string>, video?: Partial<Video>) {
   Object.assign(config.value!, video);
   const all = { iso: "auto", shutter: "auto", focus: "auto", wb: "auto", ev: "auto", zoom: "auto", torch: "0" };
   config.value!.controls = { ...all, ...c };
@@ -304,6 +304,12 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
             <option :value="0">{{ t.auto }}</option><option v-for="m in [8, 12, 20, 35, 50, 80]" :key="m" :value="m">{{ m }} Mb/s</option>
           </select>
         </label>
+        <div class="row"><span>{{ t.rotate }}</span>
+          <div class="seg" role="group" :aria-label="t.rotate">
+            <button v-for="d in [0, 90, 180, 270]" :key="d" :aria-pressed="config.rotate === d" @click="config.rotate = d">{{ d }}°</button>
+          </div>
+        </div>
+        <label class="row"><span>{{ t.mirror }}</span><input v-model="config.mirror" type="checkbox" class="switch" /></label>
       </div>
 
       <p v-if="live && !canManual" class="note">{{ t.only30 }}</p>

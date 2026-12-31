@@ -2,6 +2,7 @@
 //! watches the preview, and reconnects by itself. `Control` is how a terminal or window steers it.
 use crate::decode::{small_rgba, Decoder, Picture};
 use crate::flow::Flow;
+use crate::orient::{Turn, Turner};
 use crate::phone::{Config, Packet, Phone, Tools};
 use crate::wifi::{Finder, Key};
 use crate::{settings, AnyResult};
@@ -34,11 +35,12 @@ pub struct Options {
     pub fps: u32,
     pub mbps: Option<u32>,
     pub gpu: bool,
+    pub turn: Turn,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { way: Way::Auto, camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true }
+        Self { way: Way::Auto, camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true, turn: Turn::default() }
     }
 }
 
@@ -318,6 +320,9 @@ struct Live<'a> {
     drawn: Option<Instant>,
     /// Reused for the next preview.
     spare: Vec<u8>,
+    turner: Turner,
+    /// Reused for pictures before turning.
+    flat: Vec<u8>,
 }
 
 impl Session for Live<'_> {
@@ -339,8 +344,17 @@ impl Session for Live<'_> {
     fn show(&mut self, pic: &Picture) {
         let draw = self.drawn.is_none_or(|t| self.c.watching() && t.elapsed() >= PREVIEW_EVERY);
         let (mut rgba, mut size) = (std::mem::take(&mut self.spare), (0, 0));
+        let turn = lock(&self.c.options).turn;
+        if !turn.none() {
+            self.flat.resize(nv12_len(pic.w, pic.h), 0);
+            pic.copy_to(&mut self.flat);
+        }
         self.p.publish(pic.w, pic.h, |b| {
-            pic.copy_to(b);
+            if turn.none() {
+                pic.copy_to(b);
+            } else {
+                self.turner.turn(&self.flat, b, pic.w as usize, pic.h as usize, turn);
+            }
             if draw {
                 size = small_rgba(b, pic.w, pic.h, PREVIEW_W, &mut rgba);
             }
@@ -443,7 +457,7 @@ pub fn run(c: &Control) -> AnyResult<()> {
         let set = lock(&c.kept).line();
         let gpu = lock(&c.options).gpu;
         let key = if let Phone::Wifi(_, k) = &phone { Some(k.clone()) } else { None };
-        let mut live = Live { c, cfg: cfg.clone(), key, p: &mut p, used: Instant::now(), drawn: None, spare: vec![] };
+        let mut live = Live { c, cfg: cfg.clone(), key, p: &mut p, used: Instant::now(), drawn: None, spare: vec![], turner: Turner::default(), flat: vec![] };
         let r = stream(&phone, &cfg, &set, gpu, Duration::from_secs(1), &mut live);
         c.update(|s| (s.phase, s.fps, s.slow, s.status) = (Phase::Idle, 0.0, false, String::new()));
         match r {

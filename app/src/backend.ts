@@ -3,8 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Language } from "./text";
 
 export type Controls = Record<string, string>;
-export interface Video { camera: string; size: string; fps: number; mbps: number }
-export interface Profile { name: string; controls: Controls; video?: Video }
+export interface Video { camera: string; size: string; fps: number; mbps: number; rotate: number; mirror: boolean }
+export interface Profile { name: string; controls: Controls; video?: Partial<Video> }
 export interface Config extends Video {
   way: "auto" | "usb" | "wifi";
   language: Language;
@@ -52,7 +52,7 @@ function fake(): Backend {
   const fast = q.has("fast");
   let paired = q.has("wifi") || q.has("paired");
   let c: Config = {
-    way: "auto", language: (q.get("lang") ?? "auto") as Language, camera: "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, lenses: "",
+    way: "auto", language: (q.get("lang") ?? "auto") as Language, camera: "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, rotate: 0, mirror: false, lenses: "",
     controls: q.has("manual") ? { iso: "400", shutter: "8333333", focus: "3.3", wb: "5000" } : {},
     profiles: [{ name: en ? "Meeting" : "會議", controls: {} }, { name: en ? "Desk at night" : "夜間書桌", controls: { iso: "800" } }],
   };
