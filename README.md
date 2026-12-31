@@ -12,6 +12,7 @@ watermark, ads or account.
 - **Up to 4K at 30 fps, or 1080p at 60 fps**, where the phone allows it.
 - **Appears as an ordinary camera** called “Vioptra” in Zoom, Teams, browsers and other apps. OBS is not needed.
 - **Manual ISO, shutter, focus and white balance**, set from the computer and saved in profiles.
+- **Rotate and mirror** the picture, for example with the phone upright in a stand.
 - **USB or encrypted Wi-Fi.** It reconnects by itself, and lowers the picture quality for a while when Wi-Fi is slow.
 - **Works with the phone locked.** The phone's camera is on only while an app or the preview uses it.
 
@@ -27,7 +28,7 @@ watermark, ads or account.
 
 ## Install
 
-1. Download `Vioptra_0.1.0_x64-setup.exe` from [Releases](https://github.com/hsiuter/Vioptra/releases) and run it.
+1. Download the file ending in `_x64-setup.exe` from [Releases](https://github.com/hsiuter/Vioptra/releases) and run it.
    It is not signed, so Windows may show “Windows protected your PC”; choose **More info → Run anyway**.
    To check the download first, compare `Get-FileHash` in PowerShell with the SHA-256 on the release page.
 2. Open Vioptra. If it offers to install the virtual camera, choose **Install** and allow the change.
@@ -45,12 +46,17 @@ Nothing gets installed as an app on the phone.
 ### Connect by Wi-Fi
 
 1. Put the app on the phone, in one of two ways:
-   - On the phone, download `Vioptra_0.1.0_android.apk` from [Releases](https://github.com/hsiuter/Vioptra/releases)
+   - On the phone, download the file ending in `_android.apk` from [Releases](https://github.com/hsiuter/Vioptra/releases)
      and open it. Android asks you to allow installs from your browser. No cable or USB debugging is needed.
    - Or set up USB as above, and click **install it** on the pairing screen of the next step.
 2. In Vioptra on the computer, open the settings with the gear button and choose **Pair phone**.
 3. With both devices on the same network, open Vioptra on the phone, tap **Scan code** and scan the code.
 4. From now on, open Vioptra on the phone whenever you want to use it.
+
+### Updates
+
+Vioptra tells you when there is a new version, and installs it when you click **Update**. Version 0.1.0 cannot
+do this yet: download the new installer once and run it over the old version. Your settings and pairing stay.
 
 ## Compared with DroidCam
 
@@ -64,7 +70,7 @@ DroidCam is mature and runs on more systems. Vioptra gives you more picture qual
 | Saved camera settings | Yes, in profiles | Pro |
 | Ads | None | In the free version |
 | Microphone | **No** | Yes |
-| Rotate and mirror | **No** | Yes |
+| Rotate and mirror | Yes | Yes |
 | Phones | Android 12+ | Android and iPhone |
 | Computers | Windows 11 | Windows 10 and 11, Linux |
 
@@ -76,6 +82,7 @@ DroidCam also offers 4K with Pro through its OBS plugin.</sub>
 
 - There is no sound. Use the computer's microphone or a headset.
 - Phones decide what they allow. The Galaxy S23+ does 60 fps only with automatic exposure, focus and white balance.
+- A picture turned by 90° or 270° has black bars at the sides, because programs expect a wide camera.
 - 4K needs an app that asks for it, or **Resolution** set to 4K. Most video calls send much less.
 
 ## If something does not work
@@ -92,6 +99,9 @@ DroidCam also offers 4K with Pro through its OBS plugin.</sub>
 Video goes straight from the phone to your computer and never through a server. Over Wi-Fi it is
 encrypted, and only a phone and computer you have paired can connect.
 [How that works](docs/development.md#how-wi-fi-works).
+
+To look for new versions, Vioptra contacts GitHub when it starts and once a day. As with any website, GitHub
+sees your IP address. You can turn this off in the settings under **Check automatically**.
 
 ## Contributing
 

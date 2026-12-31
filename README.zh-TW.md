@@ -11,6 +11,7 @@
 - **最高 4K 30 fps 或 1080p 60 fps**，實際依手機支援而定。
 - **就像一般的攝影機**：在 Zoom、Teams、瀏覽器等程式選擇「Vioptra」即可，不需要 OBS。
 - **手動調整 ISO、快門、對焦和白平衡**：直接在電腦上操作，還能存成設定檔。
+- **旋轉和左右翻轉**：例如把手機直立放在支架上時，可以把畫面轉正。
 - **USB 或加密的 Wi-Fi**：斷線後會自動重新連線；Wi-Fi 較慢時會暫時降低畫質。
 - **手機鎖定時也能用**：只有在程式或預覽需要畫面時，才會開啟手機鏡頭。
 
@@ -26,7 +27,7 @@
 
 ## 安裝
 
-1. 到 [Releases](https://github.com/hsiuter/Vioptra/releases) 下載 `Vioptra_0.1.0_x64-setup.exe` 並執行。
+1. 到 [Releases](https://github.com/hsiuter/Vioptra/releases) 下載檔名結尾是 `_x64-setup.exe` 的檔案並執行。
    安裝檔沒有數位簽章，Windows 可能會顯示「Windows 已保護您的電腦」，請按「**其他資訊 → 仍要執行**」。
    想先確認檔案完整，可以在 PowerShell 用 `Get-FileHash` 算出 SHA-256，和發佈頁上的值比對。
 2. 開啟 Vioptra。如果畫面提示安裝虛擬攝影機，請按「**安裝**」並允許變更。
@@ -43,12 +44,17 @@
 ### 用 Wi-Fi 連線
 
 1. 用以下任一種方式把 App 裝到手機：
-   - 用手機到 [Releases](https://github.com/hsiuter/Vioptra/releases) 下載 `Vioptra_0.1.0_android.apk` 並開啟。
+   - 用手機到 [Releases](https://github.com/hsiuter/Vioptra/releases) 下載檔名結尾是 `_android.apk` 的檔案並開啟。
      Android 會請您允許瀏覽器安裝 App。這種方式不必接線，也不必開啟 USB 偵錯。
    - 或先照上面的步驟設定 USB，再到下一步的配對畫面按「**安裝到手機**」。
 2. 在電腦的 Vioptra 按齒輪開啟設定，選「**配對手機**」。
 3. 確認手機和電腦在同一個網路，在手機開啟 Vioptra，按「**掃描 QR Code**」並掃描電腦畫面。
 4. 之後要使用時，在手機開啟 Vioptra 就會自動連線。
+
+### 更新
+
+有新版本時，Vioptra 會在視窗中通知您，按「**更新**」才會安裝。0.1.0 還沒有這個功能，請下載一次新的安裝檔，
+直接安裝在舊版上，原本的設定和配對都會保留。
 
 ## 和 DroidCam 比較
 
@@ -62,7 +68,7 @@ DroidCam 發展較久，支援的系統也較多。Vioptra 則免費提供更高
 | 儲存鏡頭設定 | 有，可存成設定檔 | Pro |
 | 廣告 | 無 | 免費版有 |
 | 麥克風 | **不支援** | 支援 |
-| 旋轉與鏡像 | **不支援** | 支援 |
+| 旋轉與鏡像 | 支援 | 支援 |
 | 手機 | Android 12 以上 | Android 和 iPhone |
 | 電腦 | Windows 11 | Windows 10、11 和 Linux |
 
@@ -74,6 +80,7 @@ DroidCam Pro 搭配 OBS 外掛時也支援 4K。</sub>
 
 - 不會傳送聲音，請使用電腦的麥克風或耳機。
 - 可用的功能由手機決定。例如 Galaxy S23+ 在 60 fps 時，曝光、對焦和白平衡只能自動調整。
+- 畫面旋轉 90° 或 270° 時，兩側會有黑邊，因為一般程式都預期攝影機是橫向的。
 - 要使用 4K，程式本身必須要求 4K，或把「**解析度**」設為 4K。大多數視訊會議實際傳送的畫質低得多。
 
 ## 遇到問題時
@@ -89,6 +96,9 @@ DroidCam Pro 搭配 OBS 外掛時也支援 4K。</sub>
 
 影像直接從手機傳到電腦，不會經過任何伺服器。使用 Wi-Fi 時全程加密，只有配對過的手機和電腦才能連線。
 [運作方式](docs/development.md#how-wi-fi-works)（英文）。
+
+Vioptra 啟動時和之後每天會連到 GitHub 檢查一次新版本。和瀏覽一般網站一樣，GitHub 會看到您的 IP 位址。
+不需要的話，可以在設定中關閉「**自動檢查更新**」。
 
 ## 參與開發
 
