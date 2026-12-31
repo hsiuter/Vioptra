@@ -28,7 +28,7 @@ const zh = {
   shutter: "快門", ev: "亮度補償", focus: "對焦", wb: "白平衡", zoom: "變焦", torch: "補光燈",
   profiles: "設定檔", save: "儲存", saveAs: "儲存目前設定", name: "設定檔名稱", nameExample: "名稱，例如：會議", allAuto: "全自動",
   oldProfile: "舊的設定檔，沒有記錄鏡頭與幀率。用同樣的名稱再存一次即可補上。", remove: "刪除設定檔",
-  language: "語言", system: "跟隨 Windows",
+  settings: "設定", done: "完成", language: "語言", system: "跟隨 Windows",
   trayOpen: "開啟 Vioptra", trayQuit: "結束（關閉攝影機）",
 };
 
@@ -60,7 +60,7 @@ const en: typeof zh = {
   shutter: "Shutter", ev: "Brightness", focus: "Focus", wb: "White bal.", zoom: "Zoom", torch: "Light",
   profiles: "Profiles", save: "Save", saveAs: "Save current settings", name: "Profile name", nameExample: "Name, such as Meeting", allAuto: "All automatic",
   oldProfile: "An older profile without lens and frame rate. Save it again under the same name to add them.", remove: "Delete profile",
-  language: "Language", system: "Same as Windows",
+  settings: "Settings", done: "Done", language: "Language", system: "Same as Windows",
   trayOpen: "Open Vioptra", trayQuit: "Quit (turns the camera off)",
 };
 

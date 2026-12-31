@@ -8,9 +8,15 @@ import { htmlLanguage, language, t } from "./text";
 const state = ref<State | null>(null);
 const config = ref<Config | null>(null);
 const canvas = ref<HTMLCanvasElement | null>(null);
+const settings = ref<HTMLDialogElement | null>(null);
 const problem = ref("");
 const naming = ref(false);
 const newName = ref("");
+// Eight teeth around the middle.
+const GEAR = Array.from({ length: 32 }, (_, i) => {
+  const r = i % 4 < 2 ? 10 : 7.4, a = ((i + (i % 2 ? -0.15 : 0.15)) * Math.PI) / 16;
+  return `${i ? "L" : "M"}${(12 + r * Math.cos(a)).toFixed(2)} ${(12 + r * Math.sin(a)).toFixed(2)}`;
+}).join("") + "Z";
 let alive = true;
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -235,6 +241,9 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <span class="badge" :class="badge.tone">{{ badge.text }}</span>
         <span class="phone">{{ state?.phone }}<template v-if="state?.phone">　{{ state.wifi ? "Wi-Fi" : "USB" }}</template></span>
         <span v-if="live" class="format">{{ state!.width }} × {{ state!.height }}　{{ state!.fps.toFixed(0) }} fps　{{ state!.mbps.toFixed(0) }} Mb/s</span>
+        <button class="gear" :aria-label="t.settings" :title="t.settings" @click="settings?.showModal()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path :d="GEAR" /></svg>
+        </button>
       </header>
       <div class="frame" :class="{ tall: pairing }">
         <canvas v-show="live && !pairing" ref="canvas" width="640" height="360" :aria-label="t.preview"></canvas>
@@ -274,15 +283,6 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
     </section>
 
     <aside>
-      <div class="group">
-        <label class="row"><span>{{ t.way }}</span>
-          <select v-model="config.way"><option value="auto">{{ t.auto }}</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
-        </label>
-        <div class="row"><span>{{ t.pairing }}</span>
-          <span class="actions"><button v-if="state?.paired" class="text" @click="backend.unpair()">{{ t.unpair }}</button>
-            <button class="text" @click="pair">{{ state?.paired ? t.pairAgain : t.pair }}</button></span>
-        </div>
-      </div>
       <div class="group">
         <label class="row"><span>{{ t.lens }}</span>
           <select v-model="config.camera"><option v-for="l in lensList" :key="l.id" :value="l.id">{{ lensName(l) }}</option></select>
@@ -348,12 +348,27 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
           </li>
         </ul>
       </div>
+    </aside>
 
+    <dialog ref="settings" aria-labelledby="settings-title" @click.self="settings?.close()">
+      <div class="settings">
+        <h1 id="settings-title">{{ t.settings }}</h1>
+      <div class="group">
+        <label class="row"><span>{{ t.way }}</span>
+          <select v-model="config.way"><option value="auto">{{ t.auto }}</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
+        </label>
+        <div class="row"><span>{{ t.pairing }}</span>
+          <span class="actions"><button v-if="state?.paired" class="text" @click="backend.unpair()">{{ t.unpair }}</button>
+            <button class="text" @click="settings?.close(); pair()">{{ state?.paired ? t.pairAgain : t.pair }}</button></span>
+        </div>
+      </div>
       <div class="group">
         <label class="row"><span>{{ t.language }}</span>
           <select v-model="config.language"><option value="auto">{{ t.system }}</option><option value="zh">繁體中文</option><option value="en">English</option></select>
         </label>
       </div>
-    </aside>
+        <button class="primary" @click="settings?.close()">{{ t.done }}</button>
+      </div>
+    </dialog>
   </main>
 </template>
