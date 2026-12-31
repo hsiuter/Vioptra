@@ -24,7 +24,7 @@ echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" 
 
 "$tools/aapt2" compile --dir app/res -o build/res.zip
 "$tools/aapt2" link -I "$jar" --manifest app/AndroidManifest.xml --java build/gen --custom-package vioptra \
-    --min-sdk-version 31 --target-sdk-version 36 --version-code 1 --version-name 0.1.0 \
+    --min-sdk-version 31 --target-sdk-version 36 --version-code 2 --version-name 0.2.0 \
     ${DEBUGGABLE:+--debug-mode} --proguard build/keep.pro -o build/plain.apk build/res.zip
 javac -nowarn --release 11 -encoding UTF-8 -cp "$jar$sep$zxing" -d build/app \
     src/vioptra/*.java app/src/vioptra/*.java build/gen/vioptra/*.java

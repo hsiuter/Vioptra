@@ -202,6 +202,27 @@ watch(t, (t) => {
   backend.setTray(t.trayOpen, t.trayQuit);
 }, { immediate: true });
 
+// ---- updates
+const offer = computed(() => {
+  const u = state.value?.update, name = `${t.value.available} ${u?.version}`;
+  switch (u?.step) {
+    case "available": return { text: state.value!.in_use ? `${name}　${t.value.interrupts}` : name, action: t.value.update };
+    case "downloading": return { text: `${t.value.downloading} ${u.version}　${u.percent}%` };
+    case "installing": return { text: t.value.installing };
+    case "failed": return { text: t.value.updateFailed, action: t.value.retry };
+  }
+  return null;
+});
+const checked = computed(() => {
+  const u = state.value?.update;
+  if (u?.step === "checking") return t.value.checking;
+  if (u?.step === "newest") return t.value.newest;
+  if (u?.step === "unknown") return t.value.unknown;
+  return u?.version ? `${t.value.available} ${u.version}` : "";
+});
+const canCheck = computed(() => ["none", "newest", "unknown"].includes(state.value?.update.step ?? ""));
+const installUpdate = () => { backend.installUpdate().catch(() => { /* the state says that it failed */ }); };
+
 // ---- polling
 async function pollState() {
   while (alive) {
@@ -245,6 +266,10 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path :d="GEAR" /></svg>
         </button>
       </header>
+      <div v-if="offer" class="update" role="status">
+        <span>{{ offer.text }}</span>
+        <button v-if="offer.action" class="primary" @click="installUpdate">{{ offer.action }}</button>
+      </div>
       <div class="frame" :class="{ tall: pairing }">
         <canvas v-show="live && !pairing" ref="canvas" width="640" height="360" :aria-label="t.preview"></canvas>
         <div v-if="pairing" class="pairing">
@@ -372,6 +397,13 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <label class="row"><span>{{ t.language }}</span>
           <select v-model="config.language"><option value="auto">{{ t.system }}</option><option value="zh">繁體中文</option><option value="en">English</option></select>
         </label>
+      </div>
+      <div class="group">
+        <div class="row"><span>{{ t.version }} {{ state?.version }}</span>
+          <span class="actions"><span class="checked" role="status">{{ checked }}</span>
+            <button v-if="canCheck" class="text" @click="backend.checkUpdate()">{{ t.check }}</button></span>
+        </div>
+        <label class="row"><span>{{ t.autoCheck }}</span><input v-model="config.updates" type="checkbox" class="switch" /></label>
       </div>
         <button class="primary" @click="settings?.close()">{{ t.done }}</button>
       </div>

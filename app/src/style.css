@@ -83,7 +83,7 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: #74777b; }
 .profiles .remove { padding: 4px 9px; color: var(--dim); flex: none; }
 .profiles .remove:hover { color: var(--warn); }
 
-.actions { display: flex; gap: 16px; }
+.actions { display: flex; align-items: center; gap: 16px; }
 .frame.tall { aspect-ratio: auto; max-height: none; flex: 1 0 auto; }
 .pairing { display: flex; align-items: center; justify-content: center; gap: 28px; padding: 24px; width: 100%; }
 .pairing svg { width: min(44%, 280px); aspect-ratio: 1; background: #fff; border-radius: 6px; flex: none; }
@@ -98,3 +98,6 @@ dialog::backdrop { background: rgb(0 0 0 / 0.55); }
 .settings h1 { font-size: 17px; font-weight: 600; }
 .settings .group:last-of-type { border-bottom: 0; }
 .settings > .primary { justify-self: end; margin-top: 8px; }
+.checked { color: var(--dim); }
+.update { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 8px 8px 14px; border: 1px solid var(--held); border-radius: 8px; }
+.update .primary { flex: none; }

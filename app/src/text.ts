@@ -28,6 +28,9 @@ const zh = {
   shutter: "快門", ev: "亮度補償", focus: "對焦", wb: "白平衡", zoom: "變焦", torch: "補光燈",
   profiles: "設定檔", save: "儲存", saveAs: "儲存目前設定", name: "設定檔名稱", nameExample: "名稱，例如：會議", allAuto: "全自動",
   oldProfile: "舊的設定檔，沒有記錄鏡頭與幀率。用同樣的名稱再存一次即可補上。", remove: "刪除設定檔",
+  version: "版本", check: "立即檢查", checking: "檢查中…", newest: "已是最新版本", unknown: "無法檢查", autoCheck: "自動檢查更新",
+  available: "有新版本", update: "更新", downloading: "下載中", installing: "正在安裝，請在 Windows 詢問時按「是」。", updateFailed: "更新沒有完成。",
+  retry: "再試一次", interrupts: "更新會中斷正在使用的攝影機。",
   settings: "設定", done: "完成", language: "語言", system: "跟隨 Windows",
   trayOpen: "開啟 Vioptra", trayQuit: "結束（關閉攝影機）",
 };
@@ -60,6 +63,9 @@ const en: typeof zh = {
   shutter: "Shutter", ev: "Brightness", focus: "Focus", wb: "White bal.", zoom: "Zoom", torch: "Light",
   profiles: "Profiles", save: "Save", saveAs: "Save current settings", name: "Profile name", nameExample: "Name, such as Meeting", allAuto: "All automatic",
   oldProfile: "An older profile without lens and frame rate. Save it again under the same name to add them.", remove: "Delete profile",
+  version: "Version", check: "Check now", checking: "Checking…", newest: "Up to date", unknown: "Could not check", autoCheck: "Check automatically",
+  available: "New version", update: "Update", downloading: "Downloading", installing: "Installing. Choose Yes when Windows asks.", updateFailed: "The update did not finish.",
+  retry: "Try again", interrupts: "Updating interrupts the camera, which is in use.",
   settings: "Settings", done: "Done", language: "Language", system: "Same as Windows",
   trayOpen: "Open Vioptra", trayQuit: "Quit (turns the camera off)",
 };

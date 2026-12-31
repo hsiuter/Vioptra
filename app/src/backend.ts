@@ -7,13 +7,18 @@ export interface Video { camera: string; size: string; fps: number; mbps: number
 export interface Profile { name: string; controls: Controls; video?: Partial<Video> }
 export interface Config extends Video {
   way: "auto" | "usb" | "wifi";
-  language: Language;
+  language: Language; updates: boolean;
   controls: Controls; profiles: Profile[]; lenses: string;
 }
 export type Phase = "no_phone" | "unauthorized" | "offline" | "idle" | "opening" | "live";
+export interface Update {
+  step: "none" | "checking" | "newest" | "unknown" | "available" | "downloading" | "installing" | "failed";
+  version: string; percent: number;
+}
 export interface State {
   phase: Phase; error: string; phone: string; in_use: boolean; wifi: boolean; paired: boolean;
   width: number; height: number; fps: number; mbps: number; slow: boolean; info: string; status: string; installed: boolean;
+  version: string; update: Update;
 }
 export interface Code { size: number; path: string }
 interface Backend {
@@ -23,6 +28,8 @@ interface Backend {
   preview(seen: number): Promise<ArrayBuffer>;
   install(): Promise<void>;
   setTray(open: string, quit: string): Promise<void>;
+  checkUpdate(): Promise<void>;
+  installUpdate(): Promise<void>;
   installApp(): Promise<void>;
   pairStart(): Promise<Code>;
   pairState(): Promise<"waiting" | "done" | "expired">;
@@ -37,6 +44,8 @@ const real: Backend = {
   preview: (seen) => invoke("preview", { seen }),
   install: () => invoke("install"),
   setTray: (open, quit) => invoke("set_tray", { open, quit }),
+  checkUpdate: () => invoke("check_update"),
+  installUpdate: () => invoke("install_update"),
   installApp: () => invoke("install_app"),
   pairStart: () => invoke("pair_start"),
   pairState: () => invoke("pair_state"),
@@ -48,11 +57,12 @@ function fake(): Backend {
   const q = new URLSearchParams(location.search);
   const phase = (q.get("phase") ?? "live") as Phase;
   const live = phase === "live";
+  let update: Update = { step: (q.get("update") ?? "none") as Update["step"], version: q.has("update") ? "0.3.0" : "", percent: 0 };
   const en = q.get("lang") === "en";
   const fast = q.has("fast");
   let paired = q.has("wifi") || q.has("paired");
   let c: Config = {
-    way: "auto", language: (q.get("lang") ?? "auto") as Language, camera: "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, rotate: 0, mirror: false, lenses: "",
+    way: "auto", language: (q.get("lang") ?? "auto") as Language, updates: true, camera: "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, rotate: 0, mirror: false, lenses: "",
     controls: q.has("manual") ? { iso: "400", shutter: "8333333", focus: "3.3", wb: "5000" } : {},
     profiles: [{ name: en ? "Meeting" : "會議", controls: {} }, { name: en ? "Desk at night" : "夜間書桌", controls: { iso: "800" } }],
   };
@@ -61,7 +71,7 @@ function fake(): Backend {
   return {
     state: async () => ({
       phase, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), paired: paired,
-      width: 1920, height: 1080, fps: live ? 29.97 : 0, mbps: q.has("slow") ? 5.8 : 24.6, slow: q.has("slow"), installed: !q.has("setup"),
+      width: 1920, height: 1080, fps: live ? 29.97 : 0, mbps: q.has("slow") ? 5.8 : 24.6, slow: q.has("slow"), installed: !q.has("setup"), version: "0.2.0", update,
       info: live ? `sensor_fps=30 ${ranges}ev=-2.0..2.0 zoom=0.6..10.0 lenses=0/back/23,1/front/25,2/back/13,3/front/30 torch=1` : "",
       status: live ? `iso=${used("iso", "1131")} shutter_ns=${used("shutter", "16666666")} frame_ns=33333333 focus=${used("focus", "4.76")} gains=1.43/2.17 zoom=1.0 ae=1 af=3 awb=1` : "",
     }),
@@ -79,6 +89,8 @@ function fake(): Backend {
     },
     install: async () => {},
     setTray: async () => {},
+    checkUpdate: async () => { update = { ...update, step: "checking" }; setTimeout(() => { update = { ...update, step: "available", version: "0.3.0" }; }, 700); },
+    installUpdate: async () => { update = { ...update, step: "downloading", percent: 42 }; },
     installApp: async () => {},
     pairStart: async () => ({ size: 21, path: "M0 0h7v7h-7zM14 0h7v7h-7zM0 14h7v7h-7zM9 9h4v4h-4z" }),
     pairState: async () => (q.has("scanned") ? ((paired = true), "done") : "waiting"),

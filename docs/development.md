@@ -40,6 +40,17 @@ with another key.
 `?slow`, `?wifi`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
 The texts of both languages are in `app/src/text.ts`.
 
+## Releasing
+
+1. Raise the version in `Cargo.toml`, `app/src-tauri/tauri.conf.json` and `android/build.sh` (also its version code).
+2. `sh release.sh` builds everything and leaves the files in `target/release-<version>/`.
+3. Publish a GitHub release tagged `v<version>` with **all** of them, not marked as a pre-release.
+
+Installed copies read `latest.json` from the newest release (`app/src-tauri/src/update.rs`). They only accept
+an installer signed with `.keys/updater.key` for exactly the announced version. If that key is lost,
+nobody can update from inside the program any more. A fork needs its own key and address in
+`tauri.conf.json`.
+
 ## How Wi-Fi works
 
 **Security.** The pairing code holds a random 256-bit secret that never crosses the network. Video

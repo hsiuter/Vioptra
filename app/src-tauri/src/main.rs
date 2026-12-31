@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 //! The Vioptra window: a thin shell around `vioptra_host::live`. Closing it keeps the camera in the tray.
+mod update;
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -45,6 +47,8 @@ struct Video {
 struct Config {
     /// "auto", "zh" or "en"; the window holds the texts.
     language: String,
+    /// Look for new versions without being asked.
+    updates: bool,
     way: Way,
     camera: String,
     /// "auto" follows the app using the camera; otherwise like "1920x1080".
@@ -64,7 +68,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            language: "auto".into(), way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false,
+            language: "auto".into(), updates: true, way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false,
             controls: Default::default(), profiles: vec![], lenses: String::new(),
         }
     }
@@ -132,11 +136,13 @@ struct View {
     #[serde(flatten)]
     state: live::State,
     installed: bool,
+    version: String,
+    update: update::Progress,
 }
 
 #[tauri::command(async)]
-fn state(v: State<Vioptra>) -> View {
-    View { state: v.control.state(), installed: setup::installed().is_some() }
+fn state(app: AppHandle, v: State<Vioptra>, u: State<update::Updates>) -> View {
+    View { state: v.control.state(), installed: setup::installed().is_some(), version: app.package_info().version.to_string(), update: u.progress() }
 }
 
 #[tauri::command]
@@ -282,7 +288,8 @@ fn main() {
     let mut thread = None;
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, set_tray, install_app, pair_start, pair_state, pair_stop, unpair])
+        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, set_tray, install_app, pair_start, pair_state, pair_stop, unpair, update::check_update, update::install_update])
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
@@ -295,6 +302,9 @@ fn main() {
             let v = Vioptra { control: c, pairing: Default::default(), config: Mutex::new(config.clone()), file };
             let _ = v.apply(&config, &Controls::new());
             app.manage(v);
+            app.manage(update::Updates::default());
+            let handle = app.handle().clone();
+            update::watch(handle.clone(), move || handle.state::<Vioptra>().config.lock().unwrap().updates);
 
             let open = MenuItem::with_id(app, "open", "Open Vioptra", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
