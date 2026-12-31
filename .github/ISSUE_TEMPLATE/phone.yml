@@ -1,0 +1,45 @@
+name: Phone report / 手機測試回報
+description: Tell others how Vioptra works on your phone / 告訴大家 Vioptra 在您的手機上能不能用
+title: "Phone: "
+labels: [phone]
+body:
+  - type: input
+    id: phone
+    attributes:
+      label: Phone model / 手機型號
+      placeholder: Google Pixel 9
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version / Android 版本
+      placeholder: "16"
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works? / 哪些功能正常？
+      description: Leave a box empty if it fails or you did not try it, and say which below. / 失敗或沒試過的請留空，並在下方說明是哪一種。
+      options:
+        - label: USB
+        - label: Wi-Fi
+        - label: 1080p, 30 fps
+        - label: 1080p, 60 fps
+        - label: 4K, 30 fps
+        - label: Manual ISO and shutter / 手動 ISO 與快門
+        - label: Manual focus / 手動對焦
+        - label: Manual white balance / 手動白平衡
+        - label: With the phone locked / 手機鎖定時
+  - type: input
+    id: version
+    attributes:
+      label: Vioptra version / Vioptra 版本
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / 補充說明

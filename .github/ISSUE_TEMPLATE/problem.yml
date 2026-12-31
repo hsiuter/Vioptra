@@ -1,0 +1,64 @@
+name: Problem / 回報問題
+description: Something does not work / 有功能無法正常使用
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English or Chinese, both are fine. Issues are public: please hide private things in screenshots, and never post the pairing QR code.
+        中文或英文都可以。這裡的內容是公開的，截圖請遮住私人資訊，也不要貼出配對用的 QR Code。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens? / 發生了什麼事？
+      description: What you did, what you expected, and any message on screen. / 您做了什麼、預期的結果，以及畫面上的訊息。
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone model / 手機型號
+      placeholder: Samsung Galaxy S23+ (SM-S9160)
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version / Android 版本
+      placeholder: "16"
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection / 連線方式
+      options:
+        - USB
+        - Wi-Fi
+        - Both / 兩者都有
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vioptra version / Vioptra 版本
+      description: On the computer, under Settings → Apps → Installed apps. / 在電腦的「設定 → 應用程式 → 已安裝的應用程式」查看。
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version / Windows 版本
+      description: Press Win+R and run "winver". / 按 Win+R 並執行「winver」。
+      placeholder: Windows 11 25H2
+  - type: input
+    id: video
+    attributes:
+      label: Lens, resolution and frame rate / 鏡頭、解析度與幀率
+      placeholder: Back 23 mm, 1080p, 30 fps
+  - type: input
+    id: program
+    attributes:
+      label: Program using the camera / 使用攝影機的程式
+      placeholder: Zoom, Teams, Chrome…
