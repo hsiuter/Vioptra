@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { backend, type Code, type Config, type Profile, type State, type Video } from "./backend";
 import Dial from "./Dial.vue";
 import { focusText, isoStops, lenses, nearest, pairs, range, shutterStops, shutterText } from "./lens";
+import { htmlLanguage, language, t } from "./text";
 
 const state = ref<State | null>(null);
 const config = ref<Config | null>(null);
@@ -80,7 +81,7 @@ const lensList = computed(() => {
   return l.length ? l : [{ id: config.value?.camera ?? "0", front: false, mm: 0 }];
 });
 const lensName = (l: { id: string; front: boolean; mm: number }) =>
-  !l.mm ? `鏡頭 ${l.id}` : `${l.front ? "前鏡頭" : "後鏡頭"} ${l.mm} mm${!l.front && l.mm < 18 ? "（超廣角）" : ""}`;
+  !l.mm ? `${t.value.lens} ${l.id}` : `${l.front ? t.value.front : t.value.back} ${l.mm} mm${!l.front && l.mm < 18 ? t.value.ultrawide : ""}`;
 watch(() => info.value.lenses, (l) => { if (l && config.value && config.value.lenses !== l) config.value.lenses = l; });
 
 // ---- profiles
@@ -147,46 +148,53 @@ async function installApp() {
   appProblem.value = "";
   try { await backend.installApp(); appStep.value = "done"; } catch (e) {
     appStep.value = "";
-    appProblem.value = String(e).includes("no phone on USB") ? "請先用 USB 線接上手機，並開啟 USB 偵錯。" : `安裝沒有完成：${e}`;
+    appProblem.value = String(e).includes("no phone on USB") ? t.value.needCable : t.value.installFailed + e;
   }
 }
 
 // ---- what to tell the user
 const badge = computed(() => {
   const s = state.value;
-  if (!s) return { tone: "", text: "啟動中" };
-  if (!s.installed) return { tone: "warn", text: "尚未安裝" };
-  if (s.phase === "live") return s.in_use ? { tone: "on", text: "使用中" } : { tone: "ok", text: "預覽中" };
-  if (s.phase === "idle" || s.phase === "opening") return { tone: "ok", text: "待命" };
-  return { tone: "warn", text: "未連線" };
+  if (!s) return { tone: "", text: t.value.starting };
+  if (!s.installed) return { tone: "warn", text: t.value.notInstalled };
+  if (s.phase === "live") return s.in_use ? { tone: "on", text: t.value.inUse } : { tone: "ok", text: t.value.previewing };
+  if (s.phase === "idle" || s.phase === "opening") return { tone: "ok", text: t.value.standby };
+  return { tone: "warn", text: t.value.notConnected };
 });
 const message = computed((): { title: string; body: string; install?: boolean; pair?: boolean } | null => {
   const s = state.value;
   if (!s || live.value) return null;
-  if (!s.installed) return { title: "安裝虛擬攝影機", body: "只需要一次。Windows 會詢問是否允許變更，請按「是」。", install: true };
+  if (!s.installed) return { title: t.value.installTitle, body: t.value.installBody, install: true };
   switch (s.phase) {
-    case "no_phone": if (s.paired && config.value?.way !== "usb") return { title: "找不到手機", body: "在手機上開啟 Vioptra，並確認手機和電腦在同一個 Wi-Fi。也可以改用 USB 線。" };
-      if (config.value?.way === "wifi") return { title: "還沒有配對手機", body: "配對一次之後，手機不用接線就能使用。", pair: true };
-      return { pair: true, title: "用 USB 線接上手機", body: "第一次使用：到手機「設定 → 關於手機 → 軟體資訊」連按七次「版本號碼」，再到「開發人員選項」開啟「USB 偵錯」。" };
-    case "unauthorized": return { title: "請看手機螢幕", body: "手機正在詢問是否允許這台電腦偵錯。勾選「一律允許」後按「允許」。" };
-    case "offline": return { title: "手機沒有回應", body: "拔掉 USB 線再插回去。" };
-    default: return { title: "正在開啟鏡頭", body: error.value };
+    case "no_phone": if (s.paired && config.value?.way !== "usb") return { title: t.value.notFoundTitle, body: t.value.notFoundBody };
+      if (config.value?.way === "wifi") return { title: t.value.unpairedTitle, body: t.value.unpairedBody, pair: true };
+      return { pair: true, title: t.value.plugTitle, body: t.value.plugBody };
+    case "unauthorized": return { title: t.value.allowTitle, body: t.value.allowBody };
+    case "offline": return { title: t.value.offlineTitle, body: t.value.offlineBody };
+    default: return { title: t.value.openingTitle, body: error.value };
   }
 });
-const KNOWN: Record<string, string> = {
-  "the phone stopped answering": "手機沒有回應，正在重新連線…",
-  "another app is using the camera": "手機上的其他 App 正在使用鏡頭。請先關閉它。",
-  "another app took the camera": "手機上的其他 App 取用了鏡頭。請先關閉它。",
-  "this is not the paired phone": "這支手機的配對已失效，請重新配對。",
-  "the phone app and this program do not fit together; update both": "手機 App 和電腦程式的版本不合，請更新手機 App。",
+const KNOWN: Record<string, "silent" | "busy" | "taken" | "stranger" | "mismatch"> = {
+  "the phone stopped answering": "silent",
+  "another app is using the camera": "busy",
+  "another app took the camera": "taken",
+  "this is not the paired phone": "stranger",
+  "the phone app and this program do not fit together; update both": "mismatch",
 };
-const error = computed(() => { const e = state.value?.error ?? ""; return KNOWN[e] ?? e; });
+const error = computed(() => { const e = state.value?.error ?? ""; return KNOWN[e] ? t.value[KNOWN[e]] : e; });
 const installing = ref(false);
 async function install() {
   installing.value = true;
-  try { await backend.install(); problem.value = ""; } catch (e) { problem.value = `安裝沒有完成：${e}`; }
+  try { await backend.install(); problem.value = ""; } catch (e) { problem.value = t.value.installFailed + e; }
   installing.value = false;
 }
+
+// ---- language, also of the tray menu
+watch(() => config.value?.language, (l) => { if (l) language.value = l; });
+watch(t, (t) => {
+  document.documentElement.lang = htmlLanguage.value;
+  backend.setTray(t.trayOpen, t.trayQuit);
+}, { immediate: true });
 
 // ---- polling
 async function pollState() {
@@ -226,118 +234,125 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
       <header>
         <span class="badge" :class="badge.tone">{{ badge.text }}</span>
         <span class="phone">{{ state?.phone }}<template v-if="state?.phone">　{{ state.wifi ? "Wi-Fi" : "USB" }}</template></span>
-        <span v-if="live" class="format">{{ state!.width }} × {{ state!.height }}　{{ state!.fps.toFixed(0) }} fps</span>
+        <span v-if="live" class="format">{{ state!.width }} × {{ state!.height }}　{{ state!.fps.toFixed(0) }} fps　{{ state!.mbps.toFixed(0) }} Mb/s</span>
       </header>
       <div class="frame" :class="{ tall: pairing }">
-        <canvas v-show="live && !pairing" ref="canvas" width="640" height="360" aria-label="手機鏡頭預覽"></canvas>
+        <canvas v-show="live && !pairing" ref="canvas" width="640" height="360" :aria-label="t.preview"></canvas>
         <div v-if="pairing" class="pairing">
-          <svg v-if="code && pairing === 'waiting'" :viewBox="`-3 -3 ${code.size + 6} ${code.size + 6}`" role="img" aria-label="配對用的 QR Code"><path :d="code.path" /></svg>
+          <svg v-if="code && pairing === 'waiting'" :viewBox="`-3 -3 ${code.size + 6} ${code.size + 6}`" role="img" :aria-label="t.code"><path :d="code.path" /></svg>
           <div v-if="pairing === 'waiting'">
-            <h1>用手機掃描</h1>
+            <h1>{{ t.scanTitle }}</h1>
             <ol>
-              <li>手機還沒有 Vioptra App：接上 USB 線，
-                <button class="text" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? "安裝中…" : appStep === "done" ? "已安裝" : "安裝到手機" }}</button>。</li>
-              <li>手機和電腦連到同一個 Wi-Fi。</li>
-              <li>在手機開啟 Vioptra，按「掃描 QR Code」。</li>
+              <li>{{ t.scanApp }}
+                <button class="text" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? t.puttingApp : appStep === "done" ? t.hasApp : t.putApp }}</button></li>
+              <li>{{ t.scanWifi }}</li>
+              <li>{{ t.scanCode }}</li>
             </ol>
             <p v-if="appProblem" class="problem" role="alert">{{ appProblem }}</p>
-            <button @click="closePairing">取消</button>
+            <button @click="closePairing">{{ t.cancel }}</button>
           </div>
-          <div v-else-if="pairing === 'done'"><h1>配對完成</h1><p>之後在手機開啟 Vioptra 就會自動連線。</p></div>
-          <div v-else><h1>QR Code 已過期</h1><button class="primary" @click="pair">重新產生</button> <button @click="closePairing">取消</button></div>
+          <div v-else-if="pairing === 'done'"><h1>{{ t.pairedTitle }}</h1><p>{{ t.pairedBody }}</p></div>
+          <div v-else><h1>{{ t.expired }}</h1><button class="primary" @click="pair">{{ t.newCode }}</button> <button @click="closePairing">{{ t.cancel }}</button></div>
         </div>
         <div v-else-if="message" class="message">
           <h1>{{ message.title }}</h1>
           <p>{{ message.body }}</p>
-          <button v-if="message.install" class="primary" :disabled="installing" @click="install">{{ installing ? "等待確認…" : "安裝" }}</button>
-          <button v-if="message.pair" class="primary" @click="pair">改用 Wi-Fi，配對手機</button>
+          <button v-if="message.install" class="primary" :disabled="installing" @click="install">{{ installing ? t.waitingForWindows : t.install }}</button>
+          <button v-if="message.pair" class="primary" @click="pair">{{ t.pairInstead }}</button>
         </div>
       </div>
-      <dl v-if="live" class="readout" aria-label="手機目前使用的值">
+      <dl v-if="live" class="readout" :aria-label="t.readout">
         <div :class="{ held: exposureManual }"><dt>ISO</dt><dd>{{ now.iso ?? "–" }}</dd></div>
-        <div :class="{ held: exposureManual }"><dt>快門</dt><dd>{{ shutterText(Number(now.shutter_ns)) }}</dd></div>
-        <div :class="{ held: isManual('focus') }"><dt>對焦</dt><dd>{{ now.focus && now.focus !== "null" ? focusText(Number(now.focus)) : "–" }}</dd></div>
-        <div :class="{ held: wbMode !== 'auto' }"><dt>白平衡</dt><dd>{{ wbMode === "manual" ? `${get("wb")} K` : wbMode === "lock" ? "鎖定" : "自動" }}</dd></div>
-        <div><dt>變焦</dt><dd>{{ Number(now.zoom ?? 1).toFixed(1) }}×</dd></div>
+        <div :class="{ held: exposureManual }"><dt>{{ t.shutter }}</dt><dd>{{ shutterText(Number(now.shutter_ns)) }}</dd></div>
+        <div :class="{ held: isManual('focus') }"><dt>{{ t.focus }}</dt><dd>{{ now.focus && now.focus !== "null" ? focusText(Number(now.focus)) : "–" }}</dd></div>
+        <div :class="{ held: wbMode !== 'auto' }"><dt>{{ t.wb }}</dt><dd>{{ wbMode === "manual" ? `${get("wb")} K` : wbMode === "lock" ? t.locked : t.auto }}</dd></div>
+        <div><dt>{{ t.zoom }}</dt><dd>{{ Number(now.zoom ?? 1).toFixed(1) }}×</dd></div>
       </dl>
+      <p v-if="live && state?.slow" class="note" role="status">{{ t.slow }}</p>
       <p v-if="problem || (error && !message?.body.includes(error))" class="problem" role="alert">{{ problem || error }}</p>
-      <p class="hint">在 Zoom、Teams 或瀏覽器的鏡頭清單選擇「Vioptra」。關閉視窗後會留在系統匣繼續運作。</p>
+      <p class="hint">{{ t.hint }}</p>
     </section>
 
     <aside>
       <div class="group">
-        <label class="row"><span>連線方式</span>
-          <select v-model="config.way"><option value="auto">自動</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
+        <label class="row"><span>{{ t.way }}</span>
+          <select v-model="config.way"><option value="auto">{{ t.auto }}</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
         </label>
-        <div class="row"><span>Wi-Fi 配對</span>
-          <span class="actions"><button v-if="state?.paired" class="text" @click="backend.unpair()">解除</button>
-            <button class="text" @click="pair">{{ state?.paired ? "重新配對" : "配對手機" }}</button></span>
+        <div class="row"><span>{{ t.pairing }}</span>
+          <span class="actions"><button v-if="state?.paired" class="text" @click="backend.unpair()">{{ t.unpair }}</button>
+            <button class="text" @click="pair">{{ state?.paired ? t.pairAgain : t.pair }}</button></span>
         </div>
       </div>
       <div class="group">
-        <label class="row"><span>鏡頭</span>
+        <label class="row"><span>{{ t.lens }}</span>
           <select v-model="config.camera"><option v-for="l in lensList" :key="l.id" :value="l.id">{{ lensName(l) }}</option></select>
         </label>
-        <label class="row"><span>解析度</span>
+        <label class="row"><span>{{ t.size }}</span>
           <select v-model="config.size">
-            <option value="auto">依使用的程式</option><option value="3840x2160" :disabled="fast">4K</option>
+            <option value="auto">{{ t.byApp }}</option><option value="3840x2160" :disabled="fast">4K</option>
             <option value="1920x1080">1080p</option><option value="1280x720">720p</option>
           </select>
         </label>
-        <div class="row"><span>幀率</span>
-          <div class="seg" role="group" aria-label="幀率">
+        <div class="row"><span>{{ t.fps }}</span>
+          <div class="seg" role="group" :aria-label="t.fps">
             <button :aria-pressed="!fast" @click="config.fps = 30">30</button>
             <button :aria-pressed="fast" @click="config.fps = 60; if (config.size !== '1280x720') config.size = '1920x1080'">60</button>
           </div>
         </div>
-        <label class="row"><span>位元率</span>
+        <label class="row"><span>{{ t.bitrate }}</span>
           <select v-model.number="config.mbps">
-            <option :value="0">自動</option><option v-for="m in [8, 12, 20, 35, 50, 80]" :key="m" :value="m">{{ m }} Mb/s</option>
+            <option :value="0">{{ t.auto }}</option><option v-for="m in [8, 12, 20, 35, 50, 80]" :key="m" :value="m">{{ m }} Mb/s</option>
           </select>
         </label>
       </div>
 
-      <p v-if="live && !canManual" class="note">這支手機在 60 fps 只能自動曝光、對焦和白平衡。切回 30 fps 就能手動調整。</p>
+      <p v-if="live && !canManual" class="note">{{ t.only30 }}</p>
 
       <div class="group">
         <Dial label="ISO" :text="iso ? String(iso) : '–'" :manual="exposureManual" :disabled="!canManual" :index="nearest(isos, iso || 400)"
           :max="isos.length - 1" @mode="exposure" @move="(i) => set('iso', isos[i])" />
-        <Dial label="快門" :text="shutterText(shutter)" :manual="exposureManual" :disabled="!canManual" :index="nearest(shutters, shutter || 16666667)"
+        <Dial :label="t.shutter" :text="shutterText(shutter)" :manual="exposureManual" :disabled="!canManual" :index="nearest(shutters, shutter || 16666667)"
           :max="shutters.length - 1" @mode="exposure" @move="(i) => set('shutter', shutters[i])" />
-        <label v-if="!exposureManual" class="slide"><span>亮度補償</span><output>{{ ev > 0 ? "+" : "" }}{{ ev.toFixed(1) }}</output>
+        <label v-if="!exposureManual" class="slide"><span>{{ t.ev }}</span><output>{{ ev > 0 ? "+" : "" }}{{ ev.toFixed(1) }}</output>
           <input type="range" :min="evRange[0]" :max="evRange[1]" step="0.1" :value="ev" @input="set('ev', ($event.target as HTMLInputElement).value)" />
         </label>
       </div>
 
       <div class="group">
-        <Dial label="對焦" :text="isNaN(focus) ? '–' : focusText(focus)" :manual="isManual('focus')" :disabled="!canManual" :index="focus || 0"
+        <Dial :label="t.focus" :text="isNaN(focus) ? '–' : focusText(focus)" :manual="isManual('focus')" :disabled="!canManual" :index="focus || 0"
           :max="focusMax" :step="0.05" @mode="focusMode" @move="(v) => set('focus', v)" />
-        <Dial label="白平衡" :text="wbMode === 'manual' ? `${get('wb')} K` : ''" :manual="wbMode === 'manual'" :mode="wbMode" :disabled="!canManual"
-          :modes="[{ key: 'auto', label: '自動' }, { key: 'lock', label: '鎖定' }, { key: 'manual', label: '手動' }]"
+        <Dial :label="t.wb" :text="wbMode === 'manual' ? `${get('wb')} K` : ''" :manual="wbMode === 'manual'" :mode="wbMode" :disabled="!canManual"
+          :modes="[{ key: 'auto', label: t.auto }, { key: 'lock', label: t.lock }, { key: 'manual', label: t.manual }]"
           :index="kelvin" :min="2000" :max="10000" :step="100" @mode="whiteBalance" @move="moveKelvin" />
       </div>
 
       <div class="group">
-        <label class="slide"><span>變焦</span><output>{{ zoom.toFixed(1) }}×</output>
+        <label class="slide"><span>{{ t.zoom }}</span><output>{{ zoom.toFixed(1) }}×</output>
           <input type="range" :min="Math.log2(zoomRange[0])" :max="Math.log2(zoomRange[1])" step="0.01" :value="zoomPos"
             @input="setZoom(Number(($event.target as HTMLInputElement).value))" />
         </label>
-        <label class="row"><span>補光燈</span><input v-model="torch" type="checkbox" class="switch" :disabled="info.torch === '0'" /></label>
+        <label class="row"><span>{{ t.torch }}</span><input v-model="torch" type="checkbox" class="switch" :disabled="info.torch === '0'" /></label>
       </div>
 
       <div class="group">
-        <div class="row"><span>設定檔</span><button class="text" @click="naming = !naming">{{ naming ? "取消" : "儲存目前設定" }}</button></div>
+        <div class="row"><span>{{ t.profiles }}</span><button class="text" @click="naming = !naming">{{ naming ? t.cancel : t.saveAs }}</button></div>
         <form v-if="naming" class="naming" @submit.prevent="saveProfile">
-          <input v-model="newName" maxlength="24" placeholder="名稱，例如：會議" aria-label="設定檔名稱" autofocus />
-          <button class="primary" :disabled="!newName.trim()">儲存</button>
+          <input v-model="newName" maxlength="24" :placeholder="t.nameExample" :aria-label="t.name" autofocus />
+          <button class="primary" :disabled="!newName.trim()">{{ t.save }}</button>
         </form>
         <ul class="profiles">
-          <li><button :aria-pressed="!matches.length && same({}, config.controls)" @click="useProfile({})">全自動</button></li>
+          <li><button :aria-pressed="!matches.length && same({}, config.controls)" @click="useProfile({})">{{ t.allAuto }}</button></li>
           <li v-for="p in config.profiles" :key="p.name">
-            <button :aria-pressed="inUse(p)" :title="p.video ? undefined : '舊的設定檔，沒有記錄鏡頭與幀率。用同樣的名稱再存一次即可補上。'" @click="useProfile(p.controls, p.video)">{{ p.name }}</button>
-            <button class="remove" :aria-label="`刪除設定檔 ${p.name}`" @click="removeProfile(p.name)">×</button>
+            <button :aria-pressed="inUse(p)" :title="p.video ? undefined : t.oldProfile" @click="useProfile(p.controls, p.video)">{{ p.name }}</button>
+            <button class="remove" :aria-label="`${t.remove} ${p.name}`" @click="removeProfile(p.name)">×</button>
           </li>
         </ul>
+      </div>
+
+      <div class="group">
+        <label class="row"><span>{{ t.language }}</span>
+          <select v-model="config.language"><option value="auto">{{ t.system }}</option><option value="zh">繁體中文</option><option value="en">English</option></select>
+        </label>
       </div>
     </aside>
   </main>

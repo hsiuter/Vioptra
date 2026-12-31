@@ -4,6 +4,7 @@ import android.hardware.camera2.CameraManager;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
+import android.os.Bundle;
 import android.view.Surface;
 
 import java.io.BufferedReader;
@@ -88,7 +89,8 @@ final class Session {
             camera.start(surface);
 
             Camera steered = camera;
-            new Thread(() -> listen(steered), "settings").start();
+            MediaCodec encoder = codec;
+            new Thread(() -> listen(steered, encoder), "settings").start();
             encode(camera, codec);
         } catch (Exception e) {
             if (!ended) {
@@ -114,11 +116,17 @@ final class Session {
         return problem;
     }
 
-    private void listen(Camera camera) {
+    private void listen(Camera camera, MediaCodec encoder) {
         try {
             for (String l; (l = in.readLine()) != null; ) {
                 try {
-                    camera.set(parse(l));
+                    Map<String, String> m = parse(l);
+                    if (m.containsKey("bitrate")) {
+                        Bundle b = new Bundle();
+                        b.putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, Integer.parseInt(m.get("bitrate")));
+                        encoder.setParameters(b);
+                    }
+                    camera.set(m);
                 } catch (RuntimeException e) {
                     System.out.println("bad setting: " + l + " (" + e + ")");
                 }

@@ -7,7 +7,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; user-select: none; }
-main { display: grid; grid-template-columns: minmax(0, 1fr) 336px; height: 100vh; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 356px; height: 100vh; }
 h1, p, dl, dd, ul { margin: 0; padding: 0; }
 output, dd, .format { font-variant-numeric: tabular-nums; }
 
@@ -55,6 +55,7 @@ select { width: 190px; background: var(--raised); border: 0; border-radius: 5px;
 .dial .seg button[aria-pressed="true"]:last-child { background: var(--held); color: #241900; }
 
 .dial .head, .slide { display: flex; align-items: center; gap: 10px; }
+.dial .label, .dial output { white-space: nowrap; }
 .dial output, .slide output { margin-left: auto; color: var(--dim); }
 .dial.manual output { color: var(--held); font-weight: 600; }
 .dial.disabled { opacity: 0.45; }

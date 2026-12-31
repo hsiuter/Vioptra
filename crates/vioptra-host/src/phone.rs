@@ -123,7 +123,8 @@ pub enum Packet {
     Info(String),
     /// Decoder parameters, to be fed together with the next frame.
     Setup(Vec<u8>),
-    Frame(Vec<u8>),
+    /// When it was taken, in seconds on the phone's clock, and the encoded picture.
+    Frame(f64, Vec<u8>),
     /// The settings the sensor really used, twice a second.
     Status(String),
 }
@@ -141,7 +142,7 @@ pub fn read_packet(r: &mut impl Read) -> Result<Packet> {
     match h[0] {
         0 => Ok(Packet::Info(text(data))),
         1 => Ok(Packet::Setup(data)),
-        2 => Ok(Packet::Frame(data)),
+        2 => Ok(Packet::Frame((u64::from_be_bytes(std::array::from_fn(|i| h[i])) & 0xFF_FFFF_FFFF_FFFF) as f64 * 1e-6, data)),
         3 => Ok(Packet::Status(text(data))),
         4 => Err(Error::other(text(data))), // why the phone gives up
         t => Err(Error::other(format!("unknown packet type {t}"))),
@@ -278,7 +279,7 @@ mod tests {
         let r = &mut &b[..];
         assert_eq!(read_packet(r).unwrap(), Packet::Info("a".into()));
         assert_eq!(read_packet(r).unwrap(), Packet::Setup(vec![1, 2]));
-        assert_eq!(read_packet(r).unwrap(), Packet::Frame(vec![7]));
+        assert_eq!(read_packet(r).unwrap(), Packet::Frame(9e-6, vec![7]));
         assert_eq!(read_packet(r).unwrap(), Packet::Status("b".into()));
         assert!(read_packet(r).is_err());
         assert!(read_packet(&mut &packet(9, 1, &[0])[..]).is_err());

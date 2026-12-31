@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { computed } from "vue";
+import { t } from "./text";
+
 // One camera control: automatic with the phone's own value shown, or a slider.
 const props = defineProps<{
   label: string; text: string; manual: boolean; index: number; max: number; step?: number; min?: number;
   disabled?: boolean; modes?: { key: string; label: string }[]; mode?: string;
 }>();
 const emit = defineEmits<{ mode: [key: string]; move: [index: number] }>();
-const modes = props.modes ?? [{ key: "auto", label: "自動" }, { key: "manual", label: "手動" }];
+const modes = computed(() => props.modes ?? [{ key: "auto", label: t.value.auto }, { key: "manual", label: t.value.manual }]);
 </script>
 
 <template>

@@ -1,6 +1,7 @@
 //! Phone to virtual camera: opens the phone's lens only while an app uses the camera or someone
 //! watches the preview, and reconnects by itself. `Control` is how a terminal or window steers it.
 use crate::decode::{small_rgba, Decoder, Picture};
+use crate::flow::Flow;
 use crate::phone::{Config, Packet, Phone, Tools};
 use crate::wifi::{Finder, Key};
 use crate::{settings, AnyResult};
@@ -69,11 +70,14 @@ impl Stats {
     fn fps(&self) -> f64 {
         self.pictures as f64 / self.since.elapsed().as_secs_f64()
     }
+    fn mbps(&self) -> f64 {
+        self.bytes as f64 * 8e-6 / self.since.elapsed().as_secs_f64()
+    }
     fn text(&self) -> String {
         let s = self.since.elapsed().as_secs_f64();
         format!(
             "{:5.1} fps in, {:5.1} fps out, {:4.1} Mb/s, decode+copy {:4.1} ms (worst {:4.1}), worst gap {:3} ms",
-            self.packets as f64 / s, self.pictures as f64 / s, self.bytes as f64 * 8e-6 / s,
+            self.packets as f64 / s, self.pictures as f64 / s, self.mbps(),
             self.work.as_secs_f64() * 1e3 / self.packets.max(1) as f64, self.worst_work.as_secs_f64() * 1e3,
             self.worst_gap.as_millis()
         )
@@ -94,6 +98,8 @@ trait Session {
     fn status(&mut self, s: String);
     fn info(&mut self, _lens: &str) {}
     fn stats(&mut self, s: &Stats);
+    /// Wi-Fi is too slow for the wanted bitrate, or no longer.
+    fn slow(&mut self, _is: bool) {}
     fn log(&mut self, s: &str);
 }
 
@@ -102,6 +108,7 @@ fn stream(phone: &Phone, cfg: &Config, set: &str, gpu: bool, every: Duration, on
     let t = Instant::now();
     let mut s = phone.open(cfg, set)?;
     let mut dec = Decoder::new(gpu)?;
+    let mut flow = matches!(phone, Phone::Wifi(..)).then(|| Flow::new(cfg.mbps as f64));
     let (mut setup, mut first, mut stats) = (vec![], true, Stats::new());
     while on.keep() {
         if let Some(c) = on.change() {
@@ -124,7 +131,14 @@ fn stream(phone: &Phone, cfg: &Config, set: &str, gpu: bool, every: Duration, on
                 setup = d;
                 continue;
             }
-            Packet::Frame(d) => d,
+            Packet::Frame(taken, d) => {
+                if let Some((f, mbps)) = flow.as_mut().and_then(|f| f.picture(t.elapsed().as_secs_f64(), taken, d.len()).map(|r| (f, r))) {
+                    s.send(&format!("bitrate={:.0}", mbps * 1e6))?;
+                    on.slow(f.reduced());
+                    on.log(&format!("bitrate now {mbps:.1} Mb/s"));
+                }
+                d
+            }
         };
         let now = Instant::now();
         stats.packets += 1;
@@ -203,6 +217,9 @@ pub struct State {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    pub mbps: f64,
+    /// The bitrate is lowered because Wi-Fi is slow.
+    pub slow: bool,
     /// What the open lens can do and what the sensor uses, as the phone reports them.
     pub info: String,
     pub status: String,
@@ -355,7 +372,10 @@ impl Session for Live<'_> {
         self.c.update(|t| t.info = lens.into());
     }
     fn stats(&mut self, s: &Stats) {
-        self.c.update(|t| t.fps = s.fps());
+        self.c.update(|t| (t.fps, t.mbps) = (s.fps(), s.mbps()));
+    }
+    fn slow(&mut self, is: bool) {
+        self.c.update(|t| t.slow = is);
     }
     fn log(&mut self, s: &str) {
         (self.c.log)(s);
@@ -425,7 +445,7 @@ pub fn run(c: &Control) -> AnyResult<()> {
         let key = if let Phone::Wifi(_, k) = &phone { Some(k.clone()) } else { None };
         let mut live = Live { c, cfg: cfg.clone(), key, p: &mut p, used: Instant::now(), drawn: None, spare: vec![] };
         let r = stream(&phone, &cfg, &set, gpu, Duration::from_secs(1), &mut live);
-        c.update(|s| (s.phase, s.fps, s.status) = (Phase::Idle, 0.0, String::new()));
+        c.update(|s| (s.phase, s.fps, s.slow, s.status) = (Phase::Idle, 0.0, false, String::new()));
         match r {
             Ok(()) => (c.log)("phone camera closed"),
             Err(e) => {
@@ -501,7 +521,8 @@ pub fn check(o: &Options, key: Option<Key>, steps: Vec<String>, seconds: f64) ->
     let tools = Tools::find()?;
     let c = Control::new(o.clone(), |s| println!("{s}"));
     c.set_key(key);
-    let phone = find_phone(&tools, &mut Finder::default(), &c).ok_or("no usable phone")?;
+    let mut finder = Finder::default();
+    let phone = (0..10).find_map(|_| find_phone(&tools, &mut finder, &c)).ok_or("no usable phone")?;
     let cfg = o.config(0);
     let mut c = Check {
         steps: steps.into_iter(), each: Duration::from_secs_f64(seconds), now: "start (auto)".into(), since: None, next: None,

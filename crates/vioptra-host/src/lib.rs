@@ -1,5 +1,6 @@
 //! Everything behind the `vioptra` command and the Vioptra window.
 pub mod decode;
+mod flow;
 pub mod live;
 pub mod measure;
 pub mod pattern;

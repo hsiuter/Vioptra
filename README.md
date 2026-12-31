@@ -1,6 +1,6 @@
 # Vioptra
 
-Open-source Android phone webcam for Windows 11, over USB or Wi-Fi. Early prototype: 1080p and 4K
+Open-source Android phone webcam for Windows 11, over USB or Wi-Fi. English and Traditional Chinese. Early prototype: 1080p and 4K
 at 30 fps with manual ISO, shutter, focus and white balance, or 1080p60 with automatic settings.
 
 | Crate | What |
@@ -28,6 +28,11 @@ target/release/vioptra.exe probe  # measures the camera the way an app sees it
 `vioptra.exe app` installs the phone app over USB and `vioptra.exe pair` pairs it; the window does both too.
 The first build creates `.keys/`, which signs the phone app. Keep it: phones refuse updates signed
 with another key.
+
+### Wi-Fi bitrate
+
+When pictures start to queue on the network, the PC asks the phone for a lower bitrate and raises it
+again once they arrive on time (`flow.rs`). The chosen bitrate is the upper limit.
 
 ### Wi-Fi security
 

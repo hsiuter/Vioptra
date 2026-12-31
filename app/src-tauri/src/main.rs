@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tauri::ipc::Response;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use vioptra_host::live::{self, Control, Options, Way};
 use vioptra_host::phone::Tools;
 use vioptra_host::{settings, setup, wifi};
@@ -37,6 +37,8 @@ struct Video {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 struct Config {
+    /// "auto", "zh" or "en"; the window holds the texts.
+    language: String,
     way: Way,
     camera: String,
     /// "auto" follows the app using the camera; otherwise like "1920x1080".
@@ -53,7 +55,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0,
+            language: "auto".into(), way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0,
             controls: Default::default(), profiles: vec![], lenses: String::new(),
         }
     }
@@ -211,6 +213,17 @@ fn install_app() -> Result<(), String> {
     Tools::find().and_then(|t| t.install_app()).map_err(|e| e.to_string())
 }
 
+struct Tray {
+    open: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+}
+
+#[tauri::command]
+fn set_tray(tray: State<Tray>, open: &str, quit: &str) -> tauri::Result<()> {
+    tray.open.set_text(open)?;
+    tray.quit.set_text(quit)
+}
+
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -256,7 +269,7 @@ fn main() {
     let mut thread = None;
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, install_app, pair_start, pair_state, pair_stop, unpair])
+        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, set_tray, install_app, pair_start, pair_state, pair_stop, unpair])
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
@@ -270,8 +283,8 @@ fn main() {
             let _ = v.apply(&config, &Controls::new());
             app.manage(v);
 
-            let open = MenuItem::with_id(app, "open", "開啟 Vioptra", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "結束（關閉攝影機）", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "Open Vioptra", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let mut tray = TrayIconBuilder::new()
                 .tooltip("Vioptra")
                 .menu(&Menu::with_items(app, &[&open, &quit])?)
@@ -286,6 +299,7 @@ fn main() {
                 tray = tray.icon(i.clone());
             }
             tray.build(app)?;
+            app.manage(Tray { open, quit });
             Ok(())
         })
         .build(tauri::generate_context!())
