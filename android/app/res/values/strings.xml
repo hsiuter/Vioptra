@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">Vioptra</string>
+    <string name="unpaired">Not paired yet</string>
+    <string name="unpaired_help">Open Vioptra on your computer, choose “Pair phone”, then scan the code it shows.</string>
+    <string name="need_camera">Camera permission needed</string>
+    <string name="need_camera_help">Vioptra sends the camera picture to your computer. Allow the camera to continue.</string>
+    <string name="off">Off</string>
+    <string name="off_help">Your computer cannot reach the camera.</string>
+    <string name="ready">Ready</string>
+    <string name="ready_help">Paired with %1$s. Choose “Vioptra” as the camera in any program there. You can lock this phone.</string>
+    <string name="live">Camera in use</string>
+    <string name="live_help">%1$s is using the camera. You can switch apps or lock this phone.</string>
+    <string name="scan">Scan code</string>
+    <string name="scan_again">Pair another computer</string>
+    <string name="scan_help">Point at the code on your computer</string>
+    <string name="wrong_code">That is not a Vioptra code</string>
+    <string name="cancel">Cancel</string>
+    <string name="allow">Allow camera</string>
+    <string name="start">Turn on</string>
+    <string name="stop">Turn off</string>
+    <string name="computer">your computer</string>
+    <string name="channel">Connection</string>
+</resources>

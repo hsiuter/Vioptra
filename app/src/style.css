@@ -77,3 +77,12 @@ input[type="range"]:disabled::-webkit-slider-thumb { background: #74777b; }
 .profiles button[aria-pressed="true"] { color: var(--held); font-weight: 600; }
 .profiles .remove { padding: 4px 9px; color: var(--dim); flex: none; }
 .profiles .remove:hover { color: var(--warn); }
+
+.actions { display: flex; gap: 16px; }
+.frame.tall { aspect-ratio: auto; max-height: none; flex: 1 0 auto; }
+.pairing { display: flex; align-items: center; justify-content: center; gap: 28px; padding: 24px; width: 100%; }
+.pairing svg { width: min(44%, 280px); aspect-ratio: 1; background: #fff; border-radius: 6px; flex: none; }
+.pairing h1 { font-size: 21px; font-weight: 600; margin-bottom: 8px; }
+.pairing ol { margin: 0 0 16px; padding-left: 20px; display: grid; gap: 6px; color: var(--dim); }
+.pairing ol .text { padding: 0; }
+.pairing .problem { margin-bottom: 12px; }

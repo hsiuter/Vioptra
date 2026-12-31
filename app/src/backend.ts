@@ -5,19 +5,26 @@ export type Controls = Record<string, string>;
 export interface Video { camera: string; size: string; fps: number; mbps: number }
 export interface Profile { name: string; controls: Controls; video?: Video }
 export interface Config extends Video {
+  way: "auto" | "usb" | "wifi";
   controls: Controls; profiles: Profile[]; lenses: string;
 }
 export type Phase = "no_phone" | "unauthorized" | "offline" | "idle" | "opening" | "live";
 export interface State {
-  phase: Phase; error: string; phone: string; in_use: boolean;
+  phase: Phase; error: string; phone: string; in_use: boolean; wifi: boolean; paired: boolean;
   width: number; height: number; fps: number; info: string; status: string; installed: boolean;
 }
+export interface Code { size: number; path: string }
 interface Backend {
   state(): Promise<State>;
   loadConfig(): Promise<Config>;
   setConfig(config: Config, save: boolean): Promise<void>;
   preview(seen: number): Promise<ArrayBuffer>;
   install(): Promise<void>;
+  installApp(): Promise<void>;
+  pairStart(): Promise<Code>;
+  pairState(): Promise<"waiting" | "done" | "expired">;
+  pairStop(): Promise<void>;
+  unpair(): Promise<void>;
 }
 
 const real: Backend = {
@@ -26,6 +33,11 @@ const real: Backend = {
   setConfig: (config, save) => invoke("set_config", { config, save }),
   preview: (seen) => invoke("preview", { seen }),
   install: () => invoke("install"),
+  installApp: () => invoke("install_app"),
+  pairStart: () => invoke("pair_start"),
+  pairState: () => invoke("pair_state"),
+  pairStop: () => invoke("pair_stop"),
+  unpair: () => invoke("unpair"),
 };
 
 function fake(): Backend {
@@ -33,15 +45,16 @@ function fake(): Backend {
   const phase = (q.get("phase") ?? "live") as Phase;
   const live = phase === "live";
   const fast = q.has("fast");
+  let paired = q.has("wifi") || q.has("paired");
   let c: Config = {
-    camera: "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, lenses: "",
+    way: "auto", camera: "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, lenses: "",
     controls: q.has("manual") ? { iso: "400", shutter: "8333333", focus: "3.3", wb: "5000" } : {},
     profiles: [{ name: "會議", controls: {} }, { name: "夜間書桌", controls: { iso: "800" } }],
   };
   const ranges = fast ? "" : "iso=50..3200 shutter_ns=49856..33333333 focus=0..10.0 wb=2000..10000 ";
   return {
     state: async () => ({
-      phase, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"),
+      phase, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), paired: paired,
       width: 1920, height: 1080, fps: live ? 29.97 : 0, installed: !q.has("setup"),
       info: live ? `sensor_fps=30 ${ranges}ev=-2.0..2.0 zoom=0.6..10.0 lenses=0/back/23,1/front/25,2/back/13,3/front/30 torch=1` : "",
       status: live ? "iso=1131 shutter_ns=16666666 frame_ns=33333333 focus=4.76 gains=1.43/2.17 zoom=1.0 ae=1 af=3 awb=1" : "",
@@ -59,6 +72,11 @@ function fake(): Backend {
       return b;
     },
     install: async () => {},
+    installApp: async () => {},
+    pairStart: async () => ({ size: 21, path: "M0 0h7v7h-7zM14 0h7v7h-7zM0 14h7v7h-7zM9 9h4v4h-4z" }),
+    pairState: async () => (q.has("scanned") ? ((paired = true), "done") : "waiting"),
+    pairStop: async () => {},
+    unpair: async () => { paired = false; },
   };
 }
 

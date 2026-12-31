@@ -1,7 +1,8 @@
-//! Talks to the phone: finds it over ADB, starts our camera program there (android/) and exchanges
-//! video and settings over one socket. The program is sent each time, so versions always match.
+//! Talks to the phone and exchanges video and settings over one connection. By USB it starts our
+//! camera program there over ADB, sent each time so that versions match; by Wi-Fi it uses the app.
+use crate::wifi::{self, Key};
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 const REMOTE: &str = "/data/local/tmp/vioptra-server.jar";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SERVER: &[u8] = include_bytes!(env!("VIOPTRA_SERVER"));
+const APP: &[u8] = include_bytes!(env!("VIOPTRA_APP"));
 const MAX_PACKET: usize = 32 << 20;
 
 pub struct Tools {
@@ -50,6 +52,16 @@ impl Tools {
             return Err(Error::other(format!("adb {}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim())));
         }
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+
+    /// Puts the Wi-Fi app on the phone that is plugged in, or updates it.
+    pub fn install_app(&self) -> Result<()> {
+        let ready = self.devices()?.into_iter().find(|d| d.state == "device").ok_or(Error::other("no phone on USB"))?;
+        let apk = self.jar.with_extension("apk");
+        std::fs::write(&apk, APP)?;
+        let r = self.adb_run(&ready.serial, &["install", "-r", &apk.to_string_lossy()]);
+        let _ = std::fs::remove_file(&apk);
+        r.map(|_| ())
     }
 
     pub fn devices(&self) -> Result<Vec<Device>> {
@@ -131,27 +143,65 @@ pub fn read_packet(r: &mut impl Read) -> Result<Packet> {
         1 => Ok(Packet::Setup(data)),
         2 => Ok(Packet::Frame(data)),
         3 => Ok(Packet::Status(text(data))),
+        4 => Err(Error::other(text(data))), // why the phone gives up
         t => Err(Error::other(format!("unknown packet type {t}"))),
     }
 }
 
-pub struct Stream<'a> {
+/// A phone that can be opened.
+pub enum Phone<'a> {
+    Usb(&'a Tools, String),
+    Wifi(SocketAddr, Key),
+}
+
+trait Link: Read + Write {}
+impl<T: Read + Write> Link for T {}
+
+/// The program running on the phone and the port that leads to it. Dropped after the connection.
+struct Usb<'a> {
     tools: &'a Tools,
     serial: String,
     port: u16,
-    sock: Option<TcpStream>,
     server: Option<Child>,
 }
 
+pub struct Stream<'a> {
+    link: Box<dyn Link>,
+    /// When the phone last heard from us; only Wi-Fi needs such signs of life.
+    beat: Option<Instant>,
+    _usb: Option<Usb<'a>>,
+}
+
+fn greeted(link: &mut impl Read) -> Result<()> {
+    let mut hello = [0; 5];
+    link.read_exact(&mut hello)?;
+    if &hello == b"VIOP1" { Ok(()) } else { Err(Error::other("the phone app and this program do not fit together; update both")) }
+}
+
+impl<'a> Phone<'a> {
+    pub fn open(&self, cfg: &Config, settings: &str) -> Result<Stream<'a>> {
+        match self {
+            Phone::Usb(tools, serial) => Stream::usb(tools, serial, cfg, settings),
+            Phone::Wifi(addr, key) => {
+                let mut link = wifi::connect(*addr, key)?;
+                link.write_all(format!("{} {settings}\n", cfg.args().join(" ")).as_bytes())?;
+                link.flush()?;
+                greeted(&mut link)?;
+                Ok(Stream { link: Box::new(link), beat: Some(Instant::now()), _usb: None })
+            }
+        }
+    }
+}
+
 impl<'a> Stream<'a> {
-    pub fn open(tools: &'a Tools, serial: &str, cfg: &Config, settings: &str) -> Result<Self> {
+    fn usb(tools: &'a Tools, serial: &str, cfg: &Config, settings: &str) -> Result<Self> {
         tools.adb_run(serial, &["push", &tools.jar.to_string_lossy(), REMOTE])?;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let scid = (nanos ^ std::process::id() << 12) & 0x7FFF_FFFF;
         let port = tools.adb_run(serial, &["forward", "tcp:0", &format!("localabstract:vioptra_{scid:08x}")])?;
         let port = port.parse().map_err(|_| Error::other(format!("adb forward returned {port:?}")))?;
         // From here on Drop cleans up whatever was started.
-        let mut s = Self { tools, serial: serial.into(), port, sock: None, server: None };
+        let mut usb = Usb { tools, serial: serial.into(), port, server: None };
         let mut child = tools.adb(serial)
             .args(["shell", &format!("CLASSPATH={REMOTE}"), "app_process", "/", "vioptra.Server"])
             .arg(format!("socket=vioptra_{scid:08x}"))
@@ -167,24 +217,21 @@ impl<'a> Stream<'a> {
                 }
             });
         }
-        s.server = Some(child);
+        usb.server = Some(child);
         // adb accepts at once; the server is ready when its greeting byte arrives.
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(10) {
-            if s.server.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_)))) {
+            if usb.server.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_)))) {
                 return Err(Error::other("the phone refused to start the camera"));
             }
             let mut sock = TcpStream::connect(("127.0.0.1", port))?;
             sock.set_read_timeout(Some(Duration::from_secs(5)))?;
-            let mut hello = [0; 5];
-            if sock.read_exact(&mut hello).is_ok() {
+            let mut first = [0];
+            if sock.peek(&mut first).is_ok_and(|n| n == 1) {
+                greeted(&mut sock)?;
                 sock.set_nodelay(true)?;
-                if &hello != b"VIOP1" {
-                    return Err(Error::other("unexpected greeting from the phone"));
-                }
                 sock.set_read_timeout(Some(Duration::from_secs(3)))?;
-                s.sock = Some(sock);
-                return Ok(s);
+                return Ok(Self { link: Box::new(sock), beat: None, _usb: Some(usb) });
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -192,19 +239,21 @@ impl<'a> Stream<'a> {
     }
 
     pub fn send(&mut self, settings: &str) -> Result<()> {
-        self.sock.as_mut().ok_or(Error::other("closed"))?.write_all(format!("{settings}\n").as_bytes())
+        self.beat = self.beat.map(|_| Instant::now());
+        self.link.write_all(format!("{settings}\n").as_bytes())?;
+        self.link.flush()
     }
 
     pub fn next_packet(&mut self) -> Result<Packet> {
-        read_packet(self.sock.as_mut().ok_or(Error::other("closed"))?)
+        if self.beat.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.send("")?;
+        }
+        read_packet(&mut self.link)
     }
 }
 
-impl Drop for Stream<'_> {
+impl Drop for Usb<'_> {
     fn drop(&mut self) {
-        if let Some(s) = &self.sock {
-            let _ = s.shutdown(Shutdown::Both);
-        }
         if let Some(mut c) = self.server.take() {
             // Losing its socket makes the server release the camera and exit by itself.
             let t = Instant::now();

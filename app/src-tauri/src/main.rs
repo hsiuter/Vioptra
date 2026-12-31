@@ -4,13 +4,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::ipc::Response;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent};
-use vioptra_host::live::{self, Control, Options};
-use vioptra_host::{settings, setup};
+use vioptra_host::live::{self, Control, Options, Way};
+use vioptra_host::phone::Tools;
+use vioptra_host::{settings, setup, wifi};
 
 type Controls = BTreeMap<String, String>;
 
@@ -36,6 +37,7 @@ struct Video {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 struct Config {
+    way: Way,
     camera: String,
     /// "auto" follows the app using the camera; otherwise like "1920x1080".
     size: String,
@@ -51,7 +53,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0,
+            way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0,
             controls: Default::default(), profiles: vec![], lenses: String::new(),
         }
     }
@@ -70,12 +72,20 @@ impl Config {
             return Err("invalid camera".into());
         }
         let mbps = (self.mbps > 0).then_some(self.mbps.min(200));
-        Ok(Options { camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true })
+        Ok(Options { way: self.way, camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true })
     }
+}
+
+/// The code on screen: "waiting" until a phone proves it scanned it, then "done", or "expired".
+#[derive(Default)]
+struct Pairing {
+    number: u32,
+    state: &'static str,
 }
 
 struct Vioptra {
     control: Arc<Control>,
+    pairing: Arc<Mutex<Pairing>>,
     config: Mutex<Config>,
     file: PathBuf,
 }
@@ -140,6 +150,67 @@ fn install() -> Result<(), String> {
     setup::elevated("--install").map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+struct Code {
+    /// Modules per side, and an SVG path of the dark ones.
+    size: i32,
+    path: String,
+}
+
+/// Makes a new pairing code and waits for a phone in the background; replaces an earlier code.
+#[tauri::command(async)]
+fn pair_start(v: State<Vioptra>) -> Result<Code, String> {
+    let key = wifi::Key::new().map_err(|e| e.to_string())?;
+    let q = qrcodegen::QrCode::encode_text(&key.code(), qrcodegen::QrCodeEcc::Medium).map_err(|e| e.to_string())?;
+    let dark = (0..q.size()).flat_map(|y| (0..q.size()).map(move |x| (x, y))).filter(|(x, y)| q.get_module(*x, *y));
+    let path = dark.map(|(x, y)| format!("M{x} {y}h1v1h-1z")).collect();
+    let mine = {
+        let mut p = v.pairing.lock().unwrap();
+        *p = Pairing { number: p.number + 1, state: "waiting" };
+        p.number
+    };
+    let (pairing, control, start) = (v.pairing.clone(), v.control.clone(), Instant::now());
+    std::thread::spawn(move || {
+        let current = || pairing.lock().unwrap().number == mine;
+        let found = wifi::pair(&key, || current() && start.elapsed().as_secs() < 300);
+        let mut p = pairing.lock().unwrap();
+        if p.number != mine {
+            return;
+        }
+        p.state = if found.is_none() {
+            "expired"
+        } else if let Err(e) = wifi::save(&key) {
+            control.fail(&e.to_string());
+            "expired"
+        } else {
+            control.set_key(Some(key));
+            "done"
+        };
+    });
+    Ok(Code { size: q.size(), path })
+}
+
+#[tauri::command]
+fn pair_state(v: State<Vioptra>) -> &'static str {
+    v.pairing.lock().unwrap().state
+}
+
+#[tauri::command]
+fn pair_stop(v: State<Vioptra>) {
+    v.pairing.lock().unwrap().number += 1;
+}
+
+#[tauri::command(async)]
+fn unpair(v: State<Vioptra>) {
+    wifi::forget();
+    v.control.set_key(None);
+}
+
+#[tauri::command(async)]
+fn install_app() -> Result<(), String> {
+    Tools::find().and_then(|t| t.install_app()).map_err(|e| e.to_string())
+}
+
 fn show(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -180,11 +251,12 @@ fn main() {
         _ => {}
     }
     let control = Arc::new(Control::new(Options::default(), |_| {}));
+    control.set_key(wifi::load());
     let c = control.clone();
     let mut thread = None;
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install])
+        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, install_app, pair_start, pair_state, pair_stop, unpair])
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
@@ -194,7 +266,7 @@ fn main() {
         .setup(move |app| {
             let file = app.path().app_config_dir()?.join("config.json");
             let config: Config = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            let v = Vioptra { control: c, config: Mutex::new(config.clone()), file };
+            let v = Vioptra { control: c, pairing: Default::default(), config: Mutex::new(config.clone()), file };
             let _ = v.apply(&config, &Controls::new());
             app.manage(v);
 

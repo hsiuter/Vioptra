@@ -28,6 +28,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** One lens and its settings. Everything after start() happens on the camera thread. */
 @SuppressLint("MissingPermission")
@@ -39,11 +41,13 @@ final class Camera {
     private final Range<Integer> highSpeed;
     private final boolean manualSensor;
     private final long minFrame;
-    private final Server server;
+    private final Session owner;
+    private final HandlerThread thread = new HandlerThread("camera");
     private final Handler handler;
     private final Map<String, String> wanted = new HashMap<>();
     private volatile String failure;
 
+    private boolean closed;
     private CameraDevice device;
     private CameraCaptureSession session;
     private CaptureRequest.Builder request;
@@ -56,11 +60,11 @@ final class Camera {
     private boolean manualFocus;
     private long reported;
 
-    Camera(String id, int width, int height, int fps, Server server) throws Exception {
+    Camera(CameraManager manager, String id, int width, int height, int fps, Session owner) throws Exception {
         this.id = id;
         this.fps = fps;
-        this.server = server;
-        manager = ShellContext.cameraManager();
+        this.owner = owner;
+        this.manager = manager;
         about = manager.getCameraCharacteristics(id);
         Size size = new Size(width, height);
         StreamConfigurationMap map = about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -75,9 +79,8 @@ final class Camera {
             sensor |= c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR;
         }
         manualSensor = sensor && highSpeed == null;
-        HandlerThread t = new HandlerThread("camera");
-        t.start();
-        handler = new Handler(t.getLooper());
+        thread.start();
+        handler = new Handler(thread.getLooper());
     }
 
     private Range<Integer> fastRange(StreamConfigurationMap map, Size size) {
@@ -159,12 +162,23 @@ final class Camera {
         }
     }
 
+    /** Waits until the lens is free, so that the next session can have it. */
     void close() {
+        CountDownLatch done = new CountDownLatch(1);
         handler.post(() -> {
+            closed = true;
+            session = null;
             if (device != null) {
                 device.close();
             }
+            done.countDown();
         });
+        try {
+            done.await(3, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        thread.quitSafely();
     }
 
     void start(Surface surface) throws CameraAccessException {
@@ -172,6 +186,10 @@ final class Camera {
             @Override
             public void onOpened(CameraDevice d) {
                 device = d;
+                if (closed) {
+                    d.close();
+                    return;
+                }
                 try {
                     configure(surface);
                 } catch (CameraAccessException | RuntimeException e) {
@@ -181,12 +199,15 @@ final class Camera {
 
             @Override
             public void onDisconnected(CameraDevice d) {
+                device = d;
                 failure = "another app took the camera";
             }
 
             @Override
             public void onError(CameraDevice d, int error) {
-                failure = "camera error " + error;
+                device = d;
+                failure = error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE
+                        ? "another app is using the camera" : "camera error " + error;
             }
         }, handler);
     }
@@ -199,6 +220,9 @@ final class Camera {
                 handler::post, new CameraCaptureSession.StateCallback() {
             @Override
             public void onConfigured(CameraCaptureSession s) {
+                if (closed) {
+                    return;
+                }
                 session = s;
                 apply();
             }
@@ -356,9 +380,9 @@ final class Camera {
                         r.get(CaptureResult.CONTROL_ZOOM_RATIO), r.get(CaptureResult.CONTROL_AE_MODE),
                         r.get(CaptureResult.CONTROL_AF_MODE), r.get(CaptureResult.CONTROL_AWB_MODE));
                 try {
-                    server.send(Server.STATUS, 0, text.getBytes(StandardCharsets.UTF_8));
+                    owner.send(Session.STATUS, 0, text.getBytes(StandardCharsets.UTF_8));
                 } catch (IOException e) {
-                    // the reader thread ends the process
+                    // the reader thread ends the session
                 }
             }
         }

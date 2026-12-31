@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { backend, type Config, type Profile, type State, type Video } from "./backend";
+import { backend, type Code, type Config, type Profile, type State, type Video } from "./backend";
 import Dial from "./Dial.vue";
 import { focusText, isoStops, lenses, nearest, pairs, range, shutterStops, shutterText } from "./lens";
 
@@ -11,6 +11,7 @@ const problem = ref("");
 const naming = ref(false);
 const newName = ref("");
 let alive = true;
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const info = computed(() => pairs(state.value?.info ?? ""));
 const now = computed(() => pairs(state.value?.status ?? ""));
@@ -113,6 +114,43 @@ function saveProfile() {
 }
 const removeProfile = (name: string) => { config.value!.profiles = config.value!.profiles.filter((p) => p.name !== name); };
 
+// ---- Wi-Fi pairing
+const code = ref<Code | null>(null);
+const pairing = ref<"" | "waiting" | "done" | "expired">("");
+const appStep = ref<"" | "busy" | "done">("");
+const appProblem = ref("");
+let round = 0;
+async function pair() {
+  const mine = ++round;
+  try { code.value = await backend.pairStart(); } catch (e) { problem.value = String(e); return; }
+  pairing.value = "waiting";
+  appStep.value = "";
+  appProblem.value = "";
+  while (alive && mine === round && pairing.value === "waiting") {
+    await pause(400);
+    const s = await backend.pairState();
+    if (mine === round) pairing.value = s;
+  }
+  if (mine === round && pairing.value === "done") {
+    await pause(1800);
+    if (mine === round) closePairing();
+  }
+}
+function closePairing() {
+  round++;
+  pairing.value = "";
+  code.value = null;
+  backend.pairStop();
+}
+async function installApp() {
+  appStep.value = "busy";
+  appProblem.value = "";
+  try { await backend.installApp(); appStep.value = "done"; } catch (e) {
+    appStep.value = "";
+    appProblem.value = String(e).includes("no phone on USB") ? "請先用 USB 線接上手機，並開啟 USB 偵錯。" : `安裝沒有完成：${e}`;
+  }
+}
+
 // ---- what to tell the user
 const badge = computed(() => {
   const s = state.value;
@@ -122,17 +160,27 @@ const badge = computed(() => {
   if (s.phase === "idle" || s.phase === "opening") return { tone: "ok", text: "待命" };
   return { tone: "warn", text: "未連線" };
 });
-const message = computed(() => {
+const message = computed((): { title: string; body: string; install?: boolean; pair?: boolean } | null => {
   const s = state.value;
   if (!s || live.value) return null;
   if (!s.installed) return { title: "安裝虛擬攝影機", body: "只需要一次。Windows 會詢問是否允許變更，請按「是」。", install: true };
   switch (s.phase) {
-    case "no_phone": return { title: "用 USB 線接上手機", body: "第一次使用：到手機「設定 → 關於手機 → 軟體資訊」連按七次「版本號碼」，再到「開發人員選項」開啟「USB 偵錯」。" };
+    case "no_phone": if (s.paired && config.value?.way !== "usb") return { title: "找不到手機", body: "在手機上開啟 Vioptra，並確認手機和電腦在同一個 Wi-Fi。也可以改用 USB 線。" };
+      if (config.value?.way === "wifi") return { title: "還沒有配對手機", body: "配對一次之後，手機不用接線就能使用。", pair: true };
+      return { pair: true, title: "用 USB 線接上手機", body: "第一次使用：到手機「設定 → 關於手機 → 軟體資訊」連按七次「版本號碼」，再到「開發人員選項」開啟「USB 偵錯」。" };
     case "unauthorized": return { title: "請看手機螢幕", body: "手機正在詢問是否允許這台電腦偵錯。勾選「一律允許」後按「允許」。" };
     case "offline": return { title: "手機沒有回應", body: "拔掉 USB 線再插回去。" };
-    default: return { title: "正在開啟鏡頭", body: s.error };
+    default: return { title: "正在開啟鏡頭", body: error.value };
   }
 });
+const KNOWN: Record<string, string> = {
+  "the phone stopped answering": "手機沒有回應，正在重新連線…",
+  "another app is using the camera": "手機上的其他 App 正在使用鏡頭。請先關閉它。",
+  "another app took the camera": "手機上的其他 App 取用了鏡頭。請先關閉它。",
+  "this is not the paired phone": "這支手機的配對已失效，請重新配對。",
+  "the phone app and this program do not fit together; update both": "手機 App 和電腦程式的版本不合，請更新手機 App。",
+};
+const error = computed(() => { const e = state.value?.error ?? ""; return KNOWN[e] ?? e; });
 const installing = ref(false);
 async function install() {
   installing.value = true;
@@ -141,7 +189,6 @@ async function install() {
 }
 
 // ---- polling
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function pollState() {
   while (alive) {
     try { state.value = await backend.state(); } catch (e) { problem.value = String(e); }
@@ -178,15 +225,32 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
     <section class="view">
       <header>
         <span class="badge" :class="badge.tone">{{ badge.text }}</span>
-        <span class="phone">{{ state?.phone }}</span>
+        <span class="phone">{{ state?.phone }}<template v-if="state?.phone">　{{ state.wifi ? "Wi-Fi" : "USB" }}</template></span>
         <span v-if="live" class="format">{{ state!.width }} × {{ state!.height }}　{{ state!.fps.toFixed(0) }} fps</span>
       </header>
-      <div class="frame">
-        <canvas v-show="live" ref="canvas" width="640" height="360" aria-label="手機鏡頭預覽"></canvas>
-        <div v-if="message" class="message">
+      <div class="frame" :class="{ tall: pairing }">
+        <canvas v-show="live && !pairing" ref="canvas" width="640" height="360" aria-label="手機鏡頭預覽"></canvas>
+        <div v-if="pairing" class="pairing">
+          <svg v-if="code && pairing === 'waiting'" :viewBox="`-3 -3 ${code.size + 6} ${code.size + 6}`" role="img" aria-label="配對用的 QR Code"><path :d="code.path" /></svg>
+          <div v-if="pairing === 'waiting'">
+            <h1>用手機掃描</h1>
+            <ol>
+              <li>手機還沒有 Vioptra App：接上 USB 線，
+                <button class="text" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? "安裝中…" : appStep === "done" ? "已安裝" : "安裝到手機" }}</button>。</li>
+              <li>手機和電腦連到同一個 Wi-Fi。</li>
+              <li>在手機開啟 Vioptra，按「掃描 QR Code」。</li>
+            </ol>
+            <p v-if="appProblem" class="problem" role="alert">{{ appProblem }}</p>
+            <button @click="closePairing">取消</button>
+          </div>
+          <div v-else-if="pairing === 'done'"><h1>配對完成</h1><p>之後在手機開啟 Vioptra 就會自動連線。</p></div>
+          <div v-else><h1>QR Code 已過期</h1><button class="primary" @click="pair">重新產生</button> <button @click="closePairing">取消</button></div>
+        </div>
+        <div v-else-if="message" class="message">
           <h1>{{ message.title }}</h1>
           <p>{{ message.body }}</p>
           <button v-if="message.install" class="primary" :disabled="installing" @click="install">{{ installing ? "等待確認…" : "安裝" }}</button>
+          <button v-if="message.pair" class="primary" @click="pair">改用 Wi-Fi，配對手機</button>
         </div>
       </div>
       <dl v-if="live" class="readout" aria-label="手機目前使用的值">
@@ -196,11 +260,20 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <div :class="{ held: wbMode !== 'auto' }"><dt>白平衡</dt><dd>{{ wbMode === "manual" ? `${get("wb")} K` : wbMode === "lock" ? "鎖定" : "自動" }}</dd></div>
         <div><dt>變焦</dt><dd>{{ Number(now.zoom ?? 1).toFixed(1) }}×</dd></div>
       </dl>
-      <p v-if="problem || (state?.error && !message?.body.includes(state.error))" class="problem" role="alert">{{ problem || state?.error }}</p>
+      <p v-if="problem || (error && !message?.body.includes(error))" class="problem" role="alert">{{ problem || error }}</p>
       <p class="hint">在 Zoom、Teams 或瀏覽器的鏡頭清單選擇「Vioptra」。關閉視窗後會留在系統匣繼續運作。</p>
     </section>
 
     <aside>
+      <div class="group">
+        <label class="row"><span>連線方式</span>
+          <select v-model="config.way"><option value="auto">自動</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
+        </label>
+        <div class="row"><span>Wi-Fi 配對</span>
+          <span class="actions"><button v-if="state?.paired" class="text" @click="backend.unpair()">解除</button>
+            <button class="text" @click="pair">{{ state?.paired ? "重新配對" : "配對手機" }}</button></span>
+        </div>
+      </div>
       <div class="group">
         <label class="row"><span>鏡頭</span>
           <select v-model="config.camera"><option v-for="l in lensList" :key="l.id" :value="l.id">{{ lensName(l) }}</option></select>

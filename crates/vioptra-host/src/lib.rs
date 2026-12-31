@@ -6,6 +6,7 @@ pub mod pattern;
 pub mod phone;
 pub mod settings;
 pub mod setup;
+pub mod wifi;
 
 use vioptra_ipc::{CAMERA_NAME, CLSID_STR};
 use windows::core::HSTRING;

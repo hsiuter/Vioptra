@@ -5,6 +5,9 @@ The way android/src/vioptra/ShellContext.java obtains a camera manager from a sh
 from scrcpy (https://github.com/Genymobile/scrcpy), Copyright (C) 2018 Genymobile and
 Copyright (C) 2018-2026 Romain Vimont, licensed under the Apache License, Version 2.0.
 
+The phone app includes parts of ZXing (https://github.com/zxing/zxing), Copyright (C) 2007-2023 ZXing
+authors, licensed under the Apache License, Version 2.0.
+
 The installer includes the Android Debug Bridge (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll) from the
 Android Open Source Project (https://android.googlesource.com/platform/packages/modules/adb),
 Copyright (C) The Android Open Source Project, licensed under the Apache License, Version 2.0.

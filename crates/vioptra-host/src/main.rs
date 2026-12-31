@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vioptra_host::measure::{open_device, open_dll, Reader};
-use vioptra_host::{live, pattern, settings, setup, AnyResult};
+use vioptra_host::live::Way;
+use vioptra_host::phone::Tools;
+use vioptra_host::{live, pattern, settings, setup, wifi, AnyResult};
 use vioptra_ipc::{tick_ms, Producer, CAMERA_NAME};
 
 const HELP: &str = "\
@@ -15,7 +17,10 @@ vioptra run [options]           show the camera and feed it a test pattern until
 vioptra phone [options]         show the camera and feed it from an Android phone
     --size 3840x2160 --fps 30 --mbps 20 --camera 0 --cpu --seconds N
     --set \"iso 400, shutter 1/100\"   starting settings; more can be typed while it runs
+    --usb | --wifi           use only this way; otherwise the cable if there is one
     --check                  only measure the phone link, N seconds per --set (default 6)
+vioptra app                     put the Wi-Fi app on the phone that is plugged in
+vioptra pair                    show the code for the phone app to scan, for Wi-Fi
 vioptra probe [N]               read the installed camera like an app and measure its (first N) formats
 vioptra selftest                test the freshly built DLL inside this process";
 
@@ -34,6 +39,8 @@ fn run() -> AnyResult<()> {
         Some("uninstall") => setup::uninstall(),
         Some("run") => camera(&args[1..]),
         Some("phone") => phone(&args[1..]),
+        Some("app") => Ok(Tools::find()?.install_app()?),
+        Some("pair") => pair(),
         Some("probe") => probe(args.get(1).map_or(Ok(usize::MAX), |n| n.parse())?),
         Some("selftest") => selftest(),
         _ => {
@@ -124,14 +131,17 @@ fn phone(args: &[String]) -> AnyResult<()> {
             "--seconds" => seconds = Some(value()?.parse()?),
             "--set" => set.push(value()?.clone()),
             "--cpu" => o.gpu = false,
+            "--usb" => o.way = Way::Usb,
+            "--wifi" => o.way = Way::Wifi,
             "--check" => check = true,
             _ => return Err(format!("unknown option {a}\n{HELP}").into()),
         }
     }
     if check {
-        return live::check(&o, set, seconds.unwrap_or(6.0));
+        return live::check(&o, wifi::load(), set, seconds.unwrap_or(6.0));
     }
     let c = Arc::new(live::Control::new(o, |s| println!("{s}")));
+    c.set_key(wifi::load());
     for s in &set {
         c.set(&settings::parse(s)?);
     }
@@ -163,6 +173,26 @@ fn phone(args: &[String]) -> AnyResult<()> {
         });
     }
     with_camera(u64::MAX, |_| live::run(&c))
+}
+
+fn pair() -> AnyResult<()> {
+    let key = wifi::Key::new()?;
+    let q = qrcodegen::QrCode::encode_text(&key.code(), qrcodegen::QrCodeEcc::Medium)?;
+    for y in (-2..q.size() + 2).step_by(2) {
+        let dark = |x, y| (0..q.size()).contains(&y) && q.get_module(x, y);
+        println!("{}", (-2..q.size() + 2).map(|x| match (dark(x, y), dark(x, y + 1)) {
+            (false, false) => '█',
+            (false, true) => '▀',
+            (true, false) => '▄',
+            (true, true) => ' ',
+        }).collect::<String>());
+    }
+    println!("{}\nscan this in the Vioptra app; waiting 5 minutes", key.code());
+    let start = Instant::now();
+    let f = wifi::pair(&key, || start.elapsed().as_secs() < 300).ok_or("no phone scanned the code")?;
+    wifi::save(&key)?;
+    println!("paired with {}", f.model);
+    Ok(())
 }
 
 fn probe(formats: usize) -> AnyResult<()> {

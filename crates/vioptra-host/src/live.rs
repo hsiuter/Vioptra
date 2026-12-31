@@ -1,7 +1,8 @@
 //! Phone to virtual camera: opens the phone's lens only while an app uses the camera or someone
 //! watches the preview, and reconnects by itself. `Control` is how a terminal or window steers it.
 use crate::decode::{small_rgba, Decoder, Picture};
-use crate::phone::{Config, Packet, Stream, Tools};
+use crate::phone::{Config, Packet, Phone, Tools};
+use crate::wifi::{Finder, Key};
 use crate::{settings, AnyResult};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
@@ -10,9 +11,23 @@ use vioptra_ipc::{nv12_len, tick_ms, Producer};
 
 /// Keeps the lens open across short gaps, such as an app switching resolution.
 const IDLE: Duration = Duration::from_secs(5);
+/// How long to wait for the phone to answer on the network.
+const SEARCH: Duration = Duration::from_millis(400);
+
+/// Which way to the phone may be used.
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// The cable if there is one, else Wi-Fi.
+    #[default]
+    Auto,
+    Usb,
+    Wifi,
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Options {
+    pub way: Way,
     pub camera: String,
     pub size: Option<(u32, u32)>,
     pub fps: u32,
@@ -22,7 +37,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true }
+        Self { way: Way::Auto, camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true }
     }
 }
 
@@ -83,9 +98,9 @@ trait Session {
 }
 
 /// Streams until `keep` says no or the connection breaks.
-fn stream(tools: &Tools, serial: &str, cfg: &Config, set: &str, gpu: bool, every: Duration, on: &mut dyn Session) -> AnyResult<()> {
+fn stream(phone: &Phone, cfg: &Config, set: &str, gpu: bool, every: Duration, on: &mut dyn Session) -> AnyResult<()> {
     let t = Instant::now();
-    let mut s = Stream::open(tools, serial, cfg, set)?;
+    let mut s = phone.open(cfg, set)?;
     let mut dec = Decoder::new(gpu)?;
     let (mut setup, mut first, mut stats) = (vec![], true, Stats::new());
     while on.keep() {
@@ -179,6 +194,10 @@ pub struct State {
     /// Why the last attempt failed; empty while things work.
     pub error: String,
     pub phone: String,
+    /// The phone was found over Wi-Fi rather than on a cable.
+    pub wifi: bool,
+    /// There is a pairing, so Wi-Fi can be used.
+    pub paired: bool,
     /// An app is reading the camera.
     pub in_use: bool,
     pub width: u32,
@@ -203,6 +222,7 @@ const PREVIEW_EVERY: Duration = Duration::from_millis(50);
 
 pub struct Control {
     options: Mutex<Options>,
+    key: Mutex<Option<Key>>,
     kept: Mutex<Kept>,
     pending: Mutex<Vec<String>>,
     state: Mutex<State>,
@@ -219,7 +239,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Control {
     pub fn new(options: Options, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self {
-            options: Mutex::new(options), kept: Default::default(), pending: Default::default(), state: Default::default(),
+            options: Mutex::new(options), key: Default::default(), kept: Default::default(), pending: Default::default(), state: Default::default(),
             preview: Default::default(), watched: AtomicU64::new(0), stop: AtomicBool::new(false), log: Box::new(log),
         }
     }
@@ -235,6 +255,12 @@ impl Control {
     }
     pub fn set_options(&self, o: Options) {
         *lock(&self.options) = o;
+    }
+
+    /// The pairing to use over Wi-Fi.
+    pub fn set_key(&self, k: Option<Key>) {
+        self.update(|s| s.paired = k.is_some());
+        *lock(&self.key) = k;
     }
 
     /// Applies `key=value` settings now, or when the camera next opens.
@@ -268,6 +294,8 @@ impl Control {
 struct Live<'a> {
     c: &'a Control,
     cfg: Config,
+    /// The pairing in use, on Wi-Fi.
+    key: Option<Key>,
     p: &'a mut Producer,
     used: Instant,
     drawn: Option<Instant>,
@@ -283,7 +311,13 @@ impl Session for Live<'_> {
         }
         self.c.update(|s| s.in_use = d.is_some());
         let width = d.map_or(self.cfg.width, |d| d.width);
-        !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.cfg
+        let way = match lock(&self.c.options).way {
+            Way::Auto => true,
+            Way::Usb => self.key.is_none(),
+            Way::Wifi => self.key.is_some(),
+        };
+        let paired = self.key.is_none() || *lock(&self.c.key) == self.key;
+        way && paired && !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.cfg
     }
     fn show(&mut self, pic: &Picture) {
         let draw = self.drawn.is_none_or(|t| self.c.watching() && t.elapsed() >= PREVIEW_EVERY);
@@ -329,35 +363,44 @@ impl Session for Live<'_> {
 }
 
 /// Picks a phone and records what is connected.
-fn find_phone(tools: &Tools, c: &Control) -> Option<String> {
-    let list = tools.devices().unwrap_or_default();
-    let ready = list.iter().find(|d| d.state == "device");
-    let shown = ready.or(list.first());
+fn find_phone<'a>(tools: &'a Tools, finder: &mut Finder, c: &Control) -> Option<Phone<'a>> {
+    let (way, key) = (lock(&c.options).way, lock(&c.key).clone());
+    let list = if way == Way::Wifi { vec![] } else { tools.devices().unwrap_or_default() };
+    let cable = list.iter().find(|d| d.state == "device");
+    let air = key.filter(|_| cable.is_none() && way != Way::Usb).and_then(|k| Some((finder.look(&k, SEARCH)?, k)));
+    let shown = cable.or(list.first());
     let phase = match shown.map(|d| d.state.as_str()) {
+        _ if air.is_some() => Phase::Idle,
         Some("device") => Phase::Idle,
         Some("unauthorized") => Phase::Unauthorized,
         Some(_) => Phase::Offline,
         None => Phase::NoPhone,
     };
     let mut s = lock(&c.state);
-    if s.phase != phase {
+    if s.phase != phase || s.wifi != air.is_some() {
         (c.log)(match phase {
             Phase::Unauthorized => "allow USB debugging on the phone's screen",
             Phase::Offline => "the phone is not answering; replug it",
-            Phase::NoPhone => "waiting for a phone with USB debugging on",
+            Phase::NoPhone => "waiting for a phone",
+            _ if air.is_some() => "phone ready over Wi-Fi",
             _ => "phone ready",
         });
         s.error.clear();
     }
     s.phase = phase;
+    s.wifi = air.is_some();
+    if let Some((f, key)) = air {
+        s.phone = f.model;
+        return Some(Phone::Wifi(f.addr, key));
+    }
     s.phone = shown.map(|d| if d.model.is_empty() { d.serial.clone() } else { d.model.clone() }).unwrap_or_default();
-    ready.map(|d| d.serial.clone())
+    cable.map(|d| Phone::Usb(tools, d.serial.clone()))
 }
 
 /// Runs until `Control::stop`.
 pub fn run(c: &Control) -> AnyResult<()> {
     let tools = Tools::find()?;
-    let mut p = Producer::create()?;
+    let (mut p, mut finder) = (Producer::create()?, Finder::default());
     let mut looked: Option<Instant> = None;
     while !c.stopping() {
         let d = p.demand();
@@ -368,8 +411,8 @@ pub fn run(c: &Control) -> AnyResult<()> {
             continue;
         }
         looked = Some(Instant::now());
-        let serial = find_phone(&tools, c);
-        let Some(serial) = serial.filter(|_| wanted) else {
+        let phone = find_phone(&tools, &mut finder, c);
+        let Some(phone) = phone.filter(|_| wanted) else {
             std::thread::sleep(Duration::from_millis(if wanted { 500 } else { 50 }));
             continue;
         };
@@ -379,14 +422,18 @@ pub fn run(c: &Control) -> AnyResult<()> {
         lock(&c.pending).clear();
         let set = lock(&c.kept).line();
         let gpu = lock(&c.options).gpu;
-        let mut live = Live { c, cfg: cfg.clone(), p: &mut p, used: Instant::now(), drawn: None, spare: vec![] };
-        let r = stream(&tools, &serial, &cfg, &set, gpu, Duration::from_secs(1), &mut live);
+        let key = if let Phone::Wifi(_, k) = &phone { Some(k.clone()) } else { None };
+        let mut live = Live { c, cfg: cfg.clone(), key, p: &mut p, used: Instant::now(), drawn: None, spare: vec![] };
+        let r = stream(&phone, &cfg, &set, gpu, Duration::from_secs(1), &mut live);
         c.update(|s| (s.phase, s.fps, s.status) = (Phase::Idle, 0.0, String::new()));
         match r {
             Ok(()) => (c.log)("phone camera closed"),
             Err(e) => {
                 (c.log)(&format!("lost the phone: {e}"));
-                c.fail(&e.to_string());
+                use std::io::ErrorKind::*;
+                let kind = e.downcast_ref::<std::io::Error>().map(|e| e.kind());
+                let silent = matches!(kind, Some(TimedOut | WouldBlock | ConnectionReset | ConnectionAborted | ConnectionRefused | UnexpectedEof));
+                c.fail(&if silent { "the phone stopped answering".into() } else { e.to_string() });
                 std::thread::sleep(Duration::from_millis(700));
             }
         }
@@ -450,13 +497,15 @@ impl Session for Check {
 
 /// Measures the phone link alone, without the virtual camera, applying `steps` one after another.
 /// Keeps no pictures.
-pub fn check(o: &Options, steps: Vec<String>, seconds: f64) -> AnyResult<()> {
+pub fn check(o: &Options, key: Option<Key>, steps: Vec<String>, seconds: f64) -> AnyResult<()> {
     let tools = Tools::find()?;
-    let serial = tools.devices()?.into_iter().find(|d| d.state == "device").ok_or("no usable phone")?.serial;
+    let c = Control::new(o.clone(), |s| println!("{s}"));
+    c.set_key(key);
+    let phone = find_phone(&tools, &mut Finder::default(), &c).ok_or("no usable phone")?;
     let cfg = o.config(0);
     let mut c = Check {
         steps: steps.into_iter(), each: Duration::from_secs_f64(seconds), now: "start (auto)".into(), since: None, next: None,
         status: String::new(), mean: [0.0; 3], buf: vec![],
     };
-    stream(&tools, &serial, &cfg, "", o.gpu, Duration::from_secs(4), &mut c)
+    stream(&phone, &cfg, "", o.gpu, Duration::from_secs(4), &mut c)
 }
