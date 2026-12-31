@@ -23,7 +23,7 @@ watermark, ads or account.
 
 - Windows 11
 - A phone with Android 12 or later
-- A USB data cable, also for the first Wi-Fi setup
+- A USB data cable, or Wi-Fi that both devices use
 
 ## Install
 
@@ -44,13 +44,13 @@ Nothing gets installed as an app on the phone.
 
 ### Connect by Wi-Fi
 
-1. Set up USB as above once; it is used to put the app on the phone.
-2. In Vioptra, open the settings with the gear button and choose **Pair phone**.
-3. Click **install it** in the first step shown there.
-4. With both devices on the same network, open Vioptra on the phone, tap **Scan code** and scan the code.
-5. Unplug the cable. From now on, open Vioptra on the phone whenever you want to use it.
-
-You can turn USB debugging off again if you only use Wi-Fi.
+1. Put the app on the phone, in one of two ways:
+   - On the phone, download `Vioptra_0.1.0_android.apk` from [Releases](https://github.com/hsiuter/Vioptra/releases)
+     and open it. Android asks you to allow installs from your browser. No cable or USB debugging is needed.
+   - Or set up USB as above, and click **install it** on the pairing screen of the next step.
+2. In Vioptra on the computer, open the settings with the gear button and choose **Pair phone**.
+3. With both devices on the same network, open Vioptra on the phone, tap **Scan code** and scan the code.
+4. From now on, open Vioptra on the phone whenever you want to use it.
 
 ## Compared with DroidCam
 
