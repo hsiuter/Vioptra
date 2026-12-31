@@ -1,0 +1,245 @@
+//! Talks to the phone: finds it over ADB, starts our camera program there (android/) and exchanges
+//! video and settings over one socket. The program is sent each time, so versions always match.
+use std::io::{BufRead, BufReader, Error, Read, Result, Write};
+use std::net::{Shutdown, TcpStream};
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const REMOTE: &str = "/data/local/tmp/vioptra-server.jar";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const SERVER: &[u8] = include_bytes!(env!("VIOPTRA_SERVER"));
+const MAX_PACKET: usize = 32 << 20;
+
+pub struct Tools {
+    dir: PathBuf,
+    jar: PathBuf,
+}
+
+fn command(exe: PathBuf) -> Command {
+    let mut c = Command::new(exe);
+    c.creation_flags(CREATE_NO_WINDOW).stdin(Stdio::null());
+    c
+}
+
+impl Tools {
+    /// Prefers the adb shipped next to this program, then one on PATH.
+    pub fn find() -> Result<Self> {
+        let own = std::env::current_exe()?.with_file_name("adb");
+        let dir = std::iter::once(own)
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))
+            .find(|d| d.join("adb.exe").exists())
+            .ok_or(Error::other("adb not found"))?;
+        let jar = std::env::temp_dir().join(format!("vioptra-server-{}.jar", std::process::id()));
+        std::fs::write(&jar, SERVER)?;
+        // The daemon would inherit our pipes and keep them open, so start it without any.
+        command(dir.join("adb.exe")).arg("start-server").stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        Ok(Self { dir, jar })
+    }
+
+    fn adb(&self, serial: &str) -> Command {
+        let mut c = command(self.dir.join("adb.exe"));
+        c.args(["-s", serial]);
+        c
+    }
+
+    fn adb_run(&self, serial: &str, args: &[&str]) -> Result<String> {
+        let o = self.adb(serial).args(args).output()?;
+        if !o.status.success() {
+            return Err(Error::other(format!("adb {}: {}", args[0], String::from_utf8_lossy(&o.stderr).trim())));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    }
+
+    pub fn devices(&self) -> Result<Vec<Device>> {
+        let o = command(self.dir.join("adb.exe")).args(["devices", "-l"]).output()?;
+        Ok(parse_devices(&String::from_utf8_lossy(&o.stdout)))
+    }
+}
+
+impl Drop for Tools {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.jar);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Device {
+    pub serial: String,
+    /// "device" when usable.
+    pub state: String,
+    pub model: String,
+}
+
+fn parse_devices(text: &str) -> Vec<Device> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let (serial, state) = (w.next()?.to_string(), w.next()?.to_string());
+            let model = w.find_map(|p| p.strip_prefix("model:")).unwrap_or_default().replace('_', "-");
+            Some(Device { serial, state, model })
+        })
+        .collect()
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Config {
+    pub camera: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub mbps: u32,
+}
+
+impl Config {
+    fn args(&self) -> Vec<String> {
+        vec![
+            format!("camera={}", self.camera),
+            format!("width={}", self.width),
+            format!("height={}", self.height),
+            format!("fps={}", self.fps),
+            format!("bitrate={}", self.mbps * 1_000_000),
+        ]
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Packet {
+    /// What the lens can do, once at the start.
+    Info(String),
+    /// Decoder parameters, to be fed together with the next frame.
+    Setup(Vec<u8>),
+    Frame(Vec<u8>),
+    /// The settings the sensor really used, twice a second.
+    Status(String),
+}
+
+pub fn read_packet(r: &mut impl Read) -> Result<Packet> {
+    let mut h = [0u8; 12];
+    r.read_exact(&mut h)?;
+    let len = u32::from_be_bytes([h[8], h[9], h[10], h[11]]) as usize;
+    if len == 0 || len > MAX_PACKET {
+        return Err(Error::other(format!("bad packet length {len}")));
+    }
+    let mut data = vec![0; len];
+    r.read_exact(&mut data)?;
+    let text = |d: Vec<u8>| String::from_utf8_lossy(&d).into_owned();
+    match h[0] {
+        0 => Ok(Packet::Info(text(data))),
+        1 => Ok(Packet::Setup(data)),
+        2 => Ok(Packet::Frame(data)),
+        3 => Ok(Packet::Status(text(data))),
+        t => Err(Error::other(format!("unknown packet type {t}"))),
+    }
+}
+
+pub struct Stream<'a> {
+    tools: &'a Tools,
+    serial: String,
+    port: u16,
+    sock: Option<TcpStream>,
+    server: Option<Child>,
+}
+
+impl<'a> Stream<'a> {
+    pub fn open(tools: &'a Tools, serial: &str, cfg: &Config, settings: &str) -> Result<Self> {
+        tools.adb_run(serial, &["push", &tools.jar.to_string_lossy(), REMOTE])?;
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let scid = (nanos ^ std::process::id() << 12) & 0x7FFF_FFFF;
+        let port = tools.adb_run(serial, &["forward", "tcp:0", &format!("localabstract:vioptra_{scid:08x}")])?;
+        let port = port.parse().map_err(|_| Error::other(format!("adb forward returned {port:?}")))?;
+        // From here on Drop cleans up whatever was started.
+        let mut s = Self { tools, serial: serial.into(), port, sock: None, server: None };
+        let mut child = tools.adb(serial)
+            .args(["shell", &format!("CLASSPATH={REMOTE}"), "app_process", "/", "vioptra.Server"])
+            .arg(format!("socket=vioptra_{scid:08x}"))
+            .args(cfg.args())
+            .args(settings.split_whitespace())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || {
+                for l in BufReader::new(out).lines().map_while(Result::ok) {
+                    println!("[phone] {}", l.trim());
+                }
+            });
+        }
+        s.server = Some(child);
+        // adb accepts at once; the server is ready when its greeting byte arrives.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(10) {
+            if s.server.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(Some(_)))) {
+                return Err(Error::other("the phone refused to start the camera"));
+            }
+            let mut sock = TcpStream::connect(("127.0.0.1", port))?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut hello = [0; 5];
+            if sock.read_exact(&mut hello).is_ok() {
+                sock.set_nodelay(true)?;
+                if &hello != b"VIOP1" {
+                    return Err(Error::other("unexpected greeting from the phone"));
+                }
+                sock.set_read_timeout(Some(Duration::from_secs(3)))?;
+                s.sock = Some(sock);
+                return Ok(s);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(Error::other("the phone's camera server did not answer"))
+    }
+
+    pub fn send(&mut self, settings: &str) -> Result<()> {
+        self.sock.as_mut().ok_or(Error::other("closed"))?.write_all(format!("{settings}\n").as_bytes())
+    }
+
+    pub fn next_packet(&mut self) -> Result<Packet> {
+        read_packet(self.sock.as_mut().ok_or(Error::other("closed"))?)
+    }
+}
+
+impl Drop for Stream<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = &self.sock {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+        if let Some(mut c) = self.server.take() {
+            // Losing its socket makes the server release the camera and exit by itself.
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(2) && matches!(c.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        let _ = self.tools.adb_run(&self.serial, &["forward", "--remove", &format!("tcp:{}", self.port)]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packets_are_parsed() {
+        let packet = |t: u8, len: u32, d: &[u8]| [&[t, 0, 0, 0, 0, 0, 0, 9][..], &len.to_be_bytes(), d].concat();
+        let b = [packet(0, 1, b"a"), packet(1, 2, &[1, 2]), packet(2, 1, &[7]), packet(3, 1, b"b")].concat();
+        let r = &mut &b[..];
+        assert_eq!(read_packet(r).unwrap(), Packet::Info("a".into()));
+        assert_eq!(read_packet(r).unwrap(), Packet::Setup(vec![1, 2]));
+        assert_eq!(read_packet(r).unwrap(), Packet::Frame(vec![7]));
+        assert_eq!(read_packet(r).unwrap(), Packet::Status("b".into()));
+        assert!(read_packet(r).is_err());
+        assert!(read_packet(&mut &packet(9, 1, &[0])[..]).is_err());
+        assert!(read_packet(&mut &packet(2, 0xFF00_0000, &[])[..]).is_err());
+    }
+
+    #[test]
+    fn device_list_is_parsed() {
+        let d = parse_devices("List of devices attached\nABC   device product:x model:SM_S9160 device:dm2q\r\nXYZ  unauthorized transport_id:1\r\n\r\n");
+        let one = |serial: &str, state: &str, model: &str| Device { serial: serial.into(), state: state.into(), model: model.into() };
+        assert_eq!(d, [one("ABC", "device", "SM-S9160"), one("XYZ", "unauthorized", "")]);
+    }
+}

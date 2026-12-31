@@ -1,0 +1,7 @@
+target/
+.android-sdk/
+android/build/
+node_modules/
+app/dist/
+app/src-tauri/gen/
+app/src-tauri/stage/

@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/vioptra-ipc", "crates/vioptra-source", "crates/vioptra-host", "app/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+vioptra-ipc = { path = "crates/vioptra-ipc" }
+windows = "0.62"

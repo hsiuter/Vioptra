@@ -1,0 +1,31 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "Vioptra contributors",
+    "license": "Apache-2.0",
+    "licenseFile": "../../LICENSE",
+    "shortDescription": "Use an Android phone as a webcam",
+    "copyright": "Copyright 2027 The Vioptra contributors",
+    "resources": {
+      "stage/vioptra_source.dll": "vioptra_source.dll",
+      "stage/adb/*": "adb/",
+      "../../LICENSE": "LICENSE.txt",
+      "../../NOTICE": "NOTICE.txt"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": [
+          "TradChinese",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "hooks.nsh"
+      }
+    }
+  }
+}

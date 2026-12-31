@@ -1,0 +1,254 @@
+#![windows_subsystem = "windows"]
+//! The Vioptra window: a thin shell around `vioptra_host::live`. Closing it keeps the camera in the tray.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::ipc::Response;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent};
+use vioptra_host::live::{self, Control, Options};
+use vioptra_host::{settings, setup};
+
+type Controls = BTreeMap<String, String>;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+struct Profile {
+    name: String,
+    controls: Controls,
+    /// Missing in profiles saved before these were included; those leave the choice alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    video: Option<Video>,
+}
+
+/// The lens and format part of a profile.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+struct Video {
+    camera: String,
+    size: String,
+    fps: u32,
+    mbps: u32,
+}
+
+/// What the window edits and what is kept on disk.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct Config {
+    camera: String,
+    /// "auto" follows the app using the camera; otherwise like "1920x1080".
+    size: String,
+    fps: u32,
+    /// Megabits per second; 0 = chosen from the size.
+    mbps: u32,
+    controls: Controls,
+    profiles: Vec<Profile>,
+    /// Lenses the phone listed last time, so they can be offered before the camera opens.
+    lenses: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0,
+            controls: Default::default(), profiles: vec![], lenses: String::new(),
+        }
+    }
+}
+
+impl Config {
+    fn options(&self) -> Result<Options, String> {
+        let size = match self.size.as_str() {
+            "auto" => None,
+            "3840x2160" => Some((3840, 2160)),
+            "1920x1080" => Some((1920, 1080)),
+            "1280x720" => Some((1280, 720)),
+            s => return Err(format!("unsupported size {s}")),
+        };
+        if self.camera.is_empty() || !self.camera.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("invalid camera".into());
+        }
+        let mbps = (self.mbps > 0).then_some(self.mbps.min(200));
+        Ok(Options { camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true })
+    }
+}
+
+struct Vioptra {
+    control: Arc<Control>,
+    config: Mutex<Config>,
+    file: PathBuf,
+}
+
+impl Vioptra {
+    fn apply(&self, new: &Config, old: &Controls) -> Result<(), String> {
+        let options = new.options()?;
+        if let Some((k, v)) = new.controls.iter().find(|(k, v)| !settings::valid(k, v)) {
+            return Err(format!("invalid setting {k}={v}"));
+        }
+        self.control.set_options(options);
+        let changed: Vec<_> = new.controls.iter().filter(|(k, v)| old.get(*k) != Some(v)).map(|(k, v)| format!("{k}={v}")).collect();
+        if !changed.is_empty() {
+            self.control.set(&changed.join(" "));
+        }
+        Ok(())
+    }
+
+    fn save(&self, c: &Config) -> std::io::Result<()> {
+        std::fs::create_dir_all(self.file.parent().unwrap_or(&self.file))?;
+        let tmp = self.file.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(c)?)?;
+        std::fs::rename(tmp, &self.file)
+    }
+}
+
+#[derive(Serialize)]
+struct View {
+    #[serde(flatten)]
+    state: live::State,
+    installed: bool,
+}
+
+#[tauri::command(async)]
+fn state(v: State<Vioptra>) -> View {
+    View { state: v.control.state(), installed: setup::installed().is_some() }
+}
+
+#[tauri::command]
+fn load_config(v: State<Vioptra>) -> Config {
+    v.config.lock().unwrap().clone()
+}
+
+/// Applies a configuration at once; `save` also writes it to disk.
+#[tauri::command(async)]
+fn set_config(v: State<Vioptra>, config: Config, save: bool) -> Result<(), String> {
+    let mut held = v.config.lock().unwrap();
+    v.apply(&config, &held.controls)?;
+    *held = config;
+    if save { v.save(&held).map_err(|e| e.to_string()) } else { Ok(()) }
+}
+
+/// See `Control::preview`. A hidden window gets nothing and lets the phone's camera close.
+#[tauri::command(async)]
+fn preview(v: State<Vioptra>, window: WebviewWindow, seen: u64) -> Response {
+    let visible = window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true);
+    Response::new(if visible { v.control.preview(seen) } else { vec![] })
+}
+
+#[tauri::command(async)]
+fn install() -> Result<(), String> {
+    setup::elevated("--install").map_err(|e| e.to_string())
+}
+
+fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+/// Keeps the camera available, starting over when something outside changes (install, replug).
+fn engine(c: &Control) {
+    let ready = vioptra_host::init();
+    while !c.stopping() {
+        let r = match (&ready, setup::installed()) {
+            (Err(e), _) => Err(e.to_string()),
+            (_, None) => Ok(()), // the window offers to install it
+            _ => vioptra_host::with_camera(|| live::run(c)).map_err(|e| e.to_string()),
+        };
+        if let Err(e) = r {
+            c.fail(&e);
+        }
+        for _ in 0..10 {
+            if !c.stopping() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+}
+
+fn main() {
+    // Used by the installer, which already runs as administrator, and by the window's own button.
+    match std::env::args().nth(1).as_deref() {
+        Some("--install") => std::process::exit(setup::install().is_err() as i32),
+        Some("--uninstall") => std::process::exit(setup::uninstall().is_err() as i32),
+        Some("--release-adb") => {
+            setup::stop_own_adb();
+            return;
+        }
+        _ => {}
+    }
+    let control = Arc::new(Control::new(Options::default(), |_| {}));
+    let c = control.clone();
+    let mut thread = None;
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install])
+        .on_window_event(|w, e| {
+            if let WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+        })
+        .setup(move |app| {
+            let file = app.path().app_config_dir()?.join("config.json");
+            let config: Config = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let v = Vioptra { control: c, config: Mutex::new(config.clone()), file };
+            let _ = v.apply(&config, &Controls::new());
+            app.manage(v);
+
+            let open = MenuItem::with_id(app, "open", "開啟 Vioptra", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "結束（關閉攝影機）", true, None::<&str>)?;
+            let mut tray = TrayIconBuilder::new()
+                .tooltip("Vioptra")
+                .menu(&Menu::with_items(app, &[&open, &quit])?)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| if e.id() == "quit" { app.exit(0) } else { show(app) })
+                .on_tray_icon_event(|t, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        show(t.app_handle());
+                    }
+                });
+            if let Some(i) = app.default_window_icon() {
+                tray = tray.icon(i.clone());
+            }
+            tray.build(app)?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("could not start the window");
+    app.run(move |_, e| match e {
+        // After setup, so a second copy has already handed over and exited.
+        RunEvent::Ready => {
+            let c = control.clone();
+            thread = Some(std::thread::spawn(move || engine(&c)));
+        }
+        RunEvent::Exit => {
+            control.stop();
+            if let Some(t) = thread.take() {
+                let _ = t.join(); // removes the camera from Windows and closes the lens
+            }
+        }
+        _ => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiles_keep_the_lens_and_format() {
+        let video = Video { camera: "2".into(), size: "1920x1080".into(), fps: 60, mbps: 35 };
+        let c = Config { profiles: vec![Profile { name: "a".into(), controls: Controls::new(), video: Some(video.clone()) }], ..Default::default() };
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.profiles[0].video, Some(video));
+    }
+
+    #[test]
+    fn older_profiles_still_load() {
+        let c: Config = serde_json::from_str(r#"{"fps":60,"profiles":[{"name":"60","controls":{"ev":"-0.7"}}]}"#).unwrap();
+        assert_eq!((c.profiles[0].name.as_str(), &c.profiles[0].video, c.fps), ("60", &None, 60));
+    }
+}
