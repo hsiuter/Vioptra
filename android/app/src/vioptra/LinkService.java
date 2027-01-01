@@ -45,8 +45,8 @@ import javax.net.ssl.SSLSocket;
  * id, the TCP port and the model. It then connects with TLS 1.3. The certificate alone proves nothing,
  * so both sides show that they know the pairing secret:
  *   PC to phone: 32 random bytes; phone to PC: 32 random bytes and its proof; PC to phone: its proof.
- * After that comes one line of settings and the session described in Session, or the offer of a newer
- * app described in Update. The computer first asks for the version of this app with "VIOV" and the
+ * After that comes one line of settings and the session described in Session, or only "pc=version",
+ * answered by "ok", so that this app can tell when it is older. The computer first asks for the version of this app with "VIOV" and the
  * pairing id, answered by "VIOW", the id and the version; apps before 0.3.0 stay silent.
  */
 public final class LinkService extends Service {
@@ -247,8 +247,8 @@ public final class LinkService extends Service {
                 }
                 wanted = Session.parse(line);
                 if (wanted.containsKey("pc")) {
-                    // Nothing is lost in the reader's buffer: the file is only sent after our answer.
-                    Update.receive(this, wanted, d, s.getOutputStream());
+                    Update.setComputer(this, wanted.get("pc"));
+                    s.getOutputStream().write("ok\n".getBytes(StandardCharsets.US_ASCII));
                     return;
                 }
             } finally {

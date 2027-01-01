@@ -200,11 +200,9 @@ const older = (a: string, b: string) => {
   const x = a.split(".").map(Number), y = b.split(".").map(Number), i = x.findIndex((n, k) => n !== y[k]);
   return i >= 0 && x[i] < y[i];
 };
-const appOld = computed(() => appStep.value !== "done" && !!state.value?.app && state.value.app === "old");
-const appNote = computed(() => {
+const appOld = computed(() => {
   const s = state.value;
-  if (!s?.app || !s.wifi) return "";
-  return s.app === "old" ? t.value.appOld : older(s.app, s.version) ? t.value.appUpdate(s.app) : "";
+  return !!s?.app && appStep.value !== "done" && (s.app === "old" || older(s.app, s.version));
 });
 
 // ---- diagnostics for problem reports
@@ -329,9 +327,9 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <div :class="{ held: wbMode !== 'auto' }"><dt>{{ t.wb }}</dt><dd>{{ wbMode === "manual" ? `${get("wb")} K` : wbMode === "lock" ? t.locked : t.auto }}</dd></div>
         <div><dt>{{ t.zoom }}</dt><dd>{{ Number(now.zoom ?? 1).toFixed(1) }}×</dd></div>
       </dl>
-      <div v-if="!pairing && (appNote || appOld)" class="update" role="status">
-        <span>{{ appProblem || appNote || t.appOld }}</span>
-        <button v-if="appOld" class="primary" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? t.puttingApp : t.putApp }}</button>
+      <div v-if="!pairing && appOld" class="update" role="status">
+        <span>{{ appProblem || t.appOld }}</span>
+        <button class="primary" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? t.puttingApp : t.putAppButton }}</button>
       </div>
       <p v-if="lowered" class="note" role="status">{{ lowered }}</p>
       <p v-if="live && state?.slow" class="note" role="status">{{ t.slow }}</p>

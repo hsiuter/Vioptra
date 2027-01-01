@@ -3,6 +3,7 @@ package vioptra;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -72,6 +73,7 @@ public final class MainActivity extends Activity {
         check.setText(R.string.check);
         check.setOnClickListener(v -> check());
         update = button(R.color.accent, R.color.back);
+        update.setText(R.string.download);
         update.setOnClickListener(v -> confirmUpdate());
         Button done = button(R.color.back, R.color.dim);
         done.setText(R.string.back);
@@ -192,11 +194,12 @@ public final class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         handler.postDelayed(this::refresh, 500);
         LinkService s = LinkService.running;
-        String offered = Update.offered(this);
-        third.setText(offered == null ? getString(R.string.settings) : getString(R.string.new_version, offered));
-        third.setTextColor(getColor(offered == null ? R.color.dim : R.color.accent));
+        String pcHas = Update.computer(this);
+        boolean old = pcHas != null && Update.newer(pcHas, Update.version(this));
+        third.setText(old ? getString(R.string.new_version, pcHas) : getString(R.string.settings));
+        third.setTextColor(getColor(old ? R.color.accent : R.color.dim));
         if (settings.getVisibility() == View.VISIBLE) {
-            fillSettings(offered);
+            fillSettings();
         }
         second.setVisibility(View.GONE);
         if (!allowed()) {
@@ -267,25 +270,21 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void fillSettings(String offered) {
+    private void fillSettings() {
         String own = Update.version(this), pc = Update.computer(this);
         String pcText = pc == null ? getString(R.string.pc_unknown) : pc;
         versions.setText(getString(R.string.versions, own, pcText));
         check.setEnabled(!checking);
-        update.setVisibility(offered == null ? View.GONE : View.VISIBLE);
-        if (offered != null) {
-            update.setText(getString(R.string.update_to, offered));
-        }
-        boolean found = Update.valid(latest) && Update.newer(latest, own);
+        boolean onPc = pc != null && Update.newer(pc, own);
+        boolean onGitHub = Update.valid(latest) && Update.newer(latest, own);
+        update.setVisibility(onPc || onGitHub ? View.VISIBLE : View.GONE);
         String say;
-        if (Update.problem != null) {
-            say = getString(R.string.update_failed, Update.problem);
-        } else if (checking) {
+        if (checking) {
             say = getString(R.string.checking);
-        } else if (found && (offered == null || Update.newer(latest, offered))) {
-            say = pc != null && !Update.newer(latest, pc) ? getString(R.string.pc_connect, pc) : getString(R.string.pc_first, latest, pcText);
-        } else if (offered != null) {
-            say = getString(R.string.update_ready, offered);
+        } else if (onGitHub && (pc == null || Update.newer(latest, pc))) {
+            say = getString(R.string.pc_first, latest, pcText);
+        } else if (onPc) {
+            say = getString(R.string.update_ready, pc);
         } else if (pc != null && Update.newer(own, pc)) {
             say = getString(R.string.pc_old, own);
         } else if (latest != null) {
@@ -298,7 +297,6 @@ public final class MainActivity extends Activity {
 
     private void check() {
         checking = true;
-        Update.problem = null;
         refresh();
         new Thread(() -> {
             String v;
@@ -317,25 +315,17 @@ public final class MainActivity extends Activity {
 
     /** The two programs have to fit together, so ask to look at the computer first. */
     private void confirmUpdate() {
-        String offered = Update.offered(this), pc = Update.computer(this);
-        if (offered == null) {
-            return;
-        }
-        LinkService s = LinkService.running;
-        String more = getString(R.string.confirm_help, offered, pc == null ? getString(R.string.pc_unknown) : pc)
-                + (s != null && s.live ? "\n\n" + getString(R.string.interrupts) : "");
-        new AlertDialog.Builder(this).setTitle(R.string.confirm).setMessage(more).setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.confirmed, (d, w) -> installUpdate()).show();
-    }
-
-    private void installUpdate() {
-        if (getPackageManager().canRequestPackageInstalls()) {
-            Update.install(this);
-            return;
-        }
-        new AlertDialog.Builder(this).setTitle(R.string.need_install).setMessage(R.string.need_install_help).setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.open_settings, (d, w) -> startActivity(
-                        new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", getPackageName(), null)))).show();
+        String pc = Update.computer(this);
+        new AlertDialog.Builder(this).setTitle(R.string.confirm)
+                .setMessage(getString(R.string.confirm_help, pc == null ? getString(R.string.pc_unknown) : pc))
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.confirmed, (d, w) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Update.PAGE)));
+                    } catch (ActivityNotFoundException e) {
+                        news.setText(Update.PAGE);
+                    }
+                }).show();
     }
 
     private void startScan() {

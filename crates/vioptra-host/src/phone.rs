@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 const REMOTE: &str = "/data/local/tmp/vioptra-server.jar";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SERVER: &[u8] = include_bytes!(env!("VIOPTRA_SERVER"));
-pub const APP: &[u8] = include_bytes!(env!("VIOPTRA_APP"));
+const APP: &[u8] = include_bytes!(env!("VIOPTRA_APP"));
 const MAX_PACKET: usize = 32 << 20;
 
 pub struct Tools {
