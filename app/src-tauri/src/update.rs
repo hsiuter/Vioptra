@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use vioptra_host::journal;
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +69,9 @@ async fn check(app: &AppHandle, asked: bool) {
         return;
     }
     let r = look(app).await;
+    if let Err(e) = &r {
+        journal::note(&format!("looking for updates: {e}"));
+    }
     let mut n = u.now.lock().unwrap();
     n.step = match r {
         Ok(Some(new)) => {
@@ -119,6 +123,9 @@ pub async fn install_update(app: AppHandle, u: State<'_, Updates>) -> Result<(),
         Ok(file) => tauri::async_runtime::spawn_blocking(move || new.install(file)).await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())),
         Err(e) => Err(e.to_string()),
     };
+    if let Err(e) = &r {
+        journal::note(&format!("updating: {e}"));
+    }
     app.state::<Updates>().step(if r.is_ok() { Step::Installing } else { Step::Failed });
     r
 }

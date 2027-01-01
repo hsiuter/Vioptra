@@ -24,6 +24,8 @@ import java.util.Map;
  */
 final class Session {
     static final int INFO = 0, SETUP = 1, FRAME = 2, STATUS = 3, ERROR = 4;
+    /** Starts an error that another size or frame rate may avoid; the PC then tries a lower one. */
+    static final String FORMAT = "unsupported format: ";
 
     private final BufferedReader in;
     private final OutputStream out;
@@ -69,6 +71,7 @@ final class Session {
             int fps = Integer.parseInt(o.get("fps"));
             camera = new Camera(manager, o.get("camera"), width, height, fps, this);
             send(INFO, 0, camera.info().getBytes(StandardCharsets.UTF_8));
+            camera.requireFormat();
 
             MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -82,9 +85,13 @@ final class Session {
                 f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps * 16 / 15f); // exactly fps loses a few frames; the PC trims the surplus
             }
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            surface = codec.createInputSurface();
-            codec.start();
+            try {
+                codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                surface = codec.createInputSurface();
+                codec.start();
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                throw new IllegalStateException(FORMAT + "the encoder rejected it: " + e, e);
+            }
             camera.set(o);
             camera.start(surface);
 

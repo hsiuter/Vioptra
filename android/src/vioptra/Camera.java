@@ -16,6 +16,7 @@ import android.hardware.camera2.params.RggbChannelVector;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.MediaCodec;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Range;
@@ -24,6 +25,7 @@ import android.view.Surface;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
@@ -41,6 +43,8 @@ final class Camera {
     private final Range<Integer> highSpeed;
     private final boolean manualSensor;
     private final long minFrame;
+    /** Why this lens cannot do what was asked, or null. */
+    private final String unsupported;
     private final Session owner;
     private final HandlerThread thread = new HandlerThread("camera");
     private final Handler handler;
@@ -69,11 +73,9 @@ final class Camera {
         Size size = new Size(width, height);
         StreamConfigurationMap map = about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         minFrame = map.getOutputMinFrameDuration(MediaCodec.class, size);
-        boolean normal = false;
-        for (Range<Integer> r : about.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)) {
-            normal |= r.getUpper() >= fps;
-        }
-        highSpeed = normal ? null : fastRange(map, size);
+        boolean normal = normal(map, size, fps);
+        highSpeed = normal ? null : fastRange(map, size, fps);
+        unsupported = normal || highSpeed != null ? null : Session.FORMAT + "camera " + id + " cannot do " + size + " at " + fps + " fps";
         boolean sensor = false;
         for (int c : about.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)) {
             sensor |= c == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR;
@@ -83,18 +85,56 @@ final class Camera {
         handler = new Handler(thread.getLooper());
     }
 
-    private Range<Integer> fastRange(StreamConfigurationMap map, Size size) {
+    /** Whether the ordinary mode, the one with manual settings, is fast enough. */
+    private boolean normal(StreamConfigurationMap map, Size size, int fps) {
+        // Android itself adjusts smaller sizes that a lens does not list.
+        if (size.getWidth() > 1920 && !Arrays.asList(map.getOutputSizes(MediaCodec.class)).contains(size)) {
+            return false;
+        }
+        if (map.getOutputMinFrameDuration(MediaCodec.class, size) > 1_100_000_000L / fps) {
+            return false;
+        }
+        for (Range<Integer> r : about.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)) {
+            if (r.getUpper() >= fps) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The slowest high-speed mode that is fast enough, or null. */
+    private static Range<Integer> fastRange(StreamConfigurationMap map, Size size, int fps) {
         Range<Integer> best = null;
+        if (!Arrays.asList(map.getHighSpeedVideoSizes()).contains(size)) {
+            return null;
+        }
         for (Range<Integer> r : map.getHighSpeedVideoFpsRangesFor(size)) {
             boolean fixed = r.getLower().equals(r.getUpper());
             if (fixed && r.getUpper() >= fps && (best == null || r.getUpper() < best.getUpper())) {
                 best = r;
             }
         }
-        if (best == null) {
-            throw new IllegalArgumentException("camera " + id + " cannot do " + size + " at " + fps + " fps");
-        }
         return best;
+    }
+
+    void requireFormat() {
+        if (unsupported != null) {
+            throw new IllegalArgumentException(unsupported);
+        }
+    }
+
+    /** The formats the PC offers that this lens can do. */
+    private String formats() {
+        StreamConfigurationMap map = about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        StringBuilder s = new StringBuilder();
+        for (Size size : new Size[]{new Size(3840, 2160), new Size(1920, 1080), new Size(1280, 720)}) {
+            for (int f : new int[]{30, 60}) {
+                if (normal(map, size, f) || fastRange(map, size, f) != null) {
+                    s.append(s.length() == 0 ? "" : ",").append(size).append('@').append(f);
+                }
+            }
+        }
+        return s.toString();
     }
 
     int sensorFps() {
@@ -125,6 +165,9 @@ final class Camera {
             s.append(" zoom=" + zoom.getLower() + ".." + zoom.getUpper());
         }
         s.append(" lenses=").append(lenses());
+        s.append(" formats=").append(formats());
+        s.append(" android=").append(Build.VERSION.RELEASE.replace(' ', '_'));
+        s.append(" maker=").append(Build.MANUFACTURER.replace(' ', '_'));
         s.append(" torch=" + (Boolean.TRUE.equals(about.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)) ? 1 : 0));
         return s.toString();
     }
@@ -192,6 +235,8 @@ final class Camera {
                 }
                 try {
                     configure(surface);
+                } catch (IllegalArgumentException e) {
+                    failure = Session.FORMAT + e.getMessage();
                 } catch (CameraAccessException | RuntimeException e) {
                     failure = "camera setup: " + e;
                 }
@@ -229,7 +274,7 @@ final class Camera {
 
             @Override
             public void onConfigureFailed(CameraCaptureSession s) {
-                failure = "the camera rejected this size and frame rate";
+                failure = Session.FORMAT + "the camera rejected this size and frame rate";
             }
         });
         device.createCaptureSession(c);

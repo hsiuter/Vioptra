@@ -1,5 +1,6 @@
 //! Talks to the phone and exchanges video and settings over one connection. By USB it starts our
 //! camera program there over ADB, sent each time so that versions match; by Wi-Fi it uses the app.
+use crate::journal;
 use crate::wifi::{self, Key};
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -66,7 +67,9 @@ impl Tools {
 
     pub fn devices(&self) -> Result<Vec<Device>> {
         let o = command(self.dir.join("adb.exe")).args(["devices", "-l"]).output()?;
-        Ok(parse_devices(&String::from_utf8_lossy(&o.stdout)))
+        let list = parse_devices(&String::from_utf8_lossy(&o.stdout));
+        list.iter().for_each(|d| journal::hide(&d.serial, "<phone>"));
+        Ok(list)
     }
 }
 
@@ -115,6 +118,16 @@ impl Config {
             format!("bitrate={}", self.mbps * 1_000_000),
         ]
     }
+}
+
+/// Whether the phone failed because of the size or frame rate, so that a lower one may work.
+pub fn is_format_problem(error: &str) -> bool {
+    // The rest is how the phone app of 0.2.0 and earlier says it.
+    error.starts_with("unsupported format: ")
+        || error == "the camera rejected this size and frame rate"
+        || error.starts_with("camera setup: java.lang.IllegalArgumentException")
+        || error.contains("does not support high speed video")
+        || (error.starts_with("camera ") && error.contains(" cannot do "))
 }
 
 #[derive(Debug, PartialEq)]
@@ -208,6 +221,7 @@ impl<'a> Stream<'a> {
             .arg(format!("socket=vioptra_{scid:08x}"))
             .args(cfg.args())
             .args(settings.split_whitespace())
+            .arg("2>&1") // for the phone's shell
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
@@ -215,6 +229,7 @@ impl<'a> Stream<'a> {
             std::thread::spawn(move || {
                 for l in BufReader::new(out).lines().map_while(Result::ok) {
                     println!("[phone] {}", l.trim());
+                    journal::note(&format!("[phone] {}", l.trim()));
                 }
             });
         }
@@ -284,6 +299,16 @@ mod tests {
         assert!(read_packet(r).is_err());
         assert!(read_packet(&mut &packet(9, 1, &[0])[..]).is_err());
         assert!(read_packet(&mut &packet(2, 0xFF00_0000, &[])[..]).is_err());
+    }
+
+    #[test]
+    fn format_problems_are_told_apart() {
+        for e in ["unsupported format: camera 0 cannot do 3840x2160 at 60 fps", "camera 1 cannot do 1920x1080 at 60 fps", "the camera rejected this size and frame rate"] {
+            assert!(is_format_problem(e), "{e}");
+        }
+        for e in ["another app is using the camera", "camera error 4", "camera setup: java.lang.IllegalStateException: closed", "the phone stopped answering"] {
+            assert!(!is_format_problem(e), "{e}");
+        }
     }
 
     #[test]

@@ -62,3 +62,9 @@ body:
     attributes:
       label: Program using the camera / 使用攝影機的程式
       placeholder: Zoom, Teams, Chrome…
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / 診斷資訊
+      description: From version 0.3.0 on, open the settings in Vioptra, choose "Copy diagnostics" right after the problem, and paste here. / 0.3.0 以後的版本，請在問題發生後到 Vioptra 的設定按「複製診斷資訊」，再貼到這裡。
+      render: text

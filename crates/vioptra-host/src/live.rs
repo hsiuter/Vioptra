@@ -3,9 +3,11 @@
 use crate::decode::{small_rgba, Decoder, Picture};
 use crate::flow::Flow;
 use crate::orient::{Turn, Turner};
-use crate::phone::{Config, Packet, Phone, Tools};
+use crate::journal;
+use crate::phone::{is_format_problem, Config, Packet, Phone, Tools};
 use crate::wifi::{Finder, Key};
 use crate::{settings, AnyResult};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -48,8 +50,53 @@ impl Options {
     /// Follows what the app asked for unless a size was given.
     pub fn config(&self, asked_width: u32) -> Config {
         let (width, height) = self.size.unwrap_or(if asked_width > 1920 { (3840, 2160) } else { (1920, 1080) });
-        let mbps = self.mbps.unwrap_or(if width > 1920 { 50 } else { 20 });
-        Config { camera: self.camera.clone(), width, height, fps: self.fps, mbps }
+        self.with(Mode { width, height, fps: self.fps })
+    }
+    fn with(&self, m: Mode) -> Config {
+        let mbps = self.mbps.unwrap_or(if m.width > 1920 { 50 } else { 20 });
+        Config { camera: self.camera.clone(), width: m.width, height: m.height, fps: m.fps, mbps }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+impl Mode {
+    fn of(c: &Config) -> Self {
+        Self { width: c.width, height: c.height, fps: c.fps }
+    }
+    /// The next best thing to try. Motion goes before 4K, which few apps use; 30 fps before 720p.
+    fn lower(self) -> Option<Self> {
+        match self {
+            Mode { width: 1921.., fps, .. } => Some(Mode { width: 1920, height: 1080, fps }),
+            Mode { fps: 31.., .. } => Some(Mode { fps: 30, ..self }),
+            Mode { width: 1281.., fps, .. } => Some(Mode { width: 1280, height: 720, fps }),
+            _ => None,
+        }
+    }
+}
+
+/// What turned out to work instead of a mode, for each phone and lens, until the program ends.
+#[derive(Default)]
+struct Lowered(HashMap<(String, String, Mode), Mode>);
+
+impl Lowered {
+    fn get(&self, phone: &str, camera: &str, wanted: Mode) -> Mode {
+        self.0.get(&(phone.into(), camera.into(), wanted)).copied().unwrap_or(wanted)
+    }
+    /// After `tried` failed. False if nothing is left; then it starts over with what was wanted.
+    fn next(&mut self, phone: &str, camera: &str, wanted: Mode, tried: Mode) -> bool {
+        let key = (phone.into(), camera.into(), wanted);
+        let lower = tried.lower();
+        match lower {
+            Some(m) => self.0.insert(key, m),
+            None => self.0.remove(&key),
+        };
+        lower.is_some()
     }
 }
 
@@ -222,6 +269,8 @@ pub struct State {
     pub mbps: f64,
     /// The bitrate is lowered because Wi-Fi is slow.
     pub slow: bool,
+    /// The phone cannot do the first, so the second is used.
+    pub lowered: Option<(Mode, Mode)>,
     /// What the open lens can do and what the sensor uses, as the phone reports them.
     pub info: String,
     pub status: String,
@@ -259,7 +308,11 @@ impl Control {
     pub fn new(options: Options, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self {
             options: Mutex::new(options), key: Default::default(), kept: Default::default(), pending: Default::default(), state: Default::default(),
-            preview: Default::default(), watched: AtomicU64::new(0), stop: AtomicBool::new(false), log: Box::new(log),
+            preview: Default::default(), watched: AtomicU64::new(0), stop: AtomicBool::new(false),
+            log: Box::new(move |s| {
+                journal::note(s);
+                log(s)
+            }),
         }
     }
 
@@ -306,13 +359,17 @@ impl Control {
         f(&mut lock(&self.state));
     }
     pub fn fail(&self, e: &str) {
+        journal::note(&format!("error: {e}"));
         self.update(|s| s.error = e.into());
     }
 }
 
 struct Live<'a> {
     c: &'a Control,
-    cfg: Config,
+    /// What the options ask for; the phone may have been asked for less.
+    wanted: Config,
+    /// How often the numbers were measured.
+    measured: u32,
     /// The pairing in use, on Wi-Fi.
     key: Option<Key>,
     p: &'a mut Producer,
@@ -332,14 +389,14 @@ impl Session for Live<'_> {
             self.used = Instant::now();
         }
         self.c.update(|s| s.in_use = d.is_some());
-        let width = d.map_or(self.cfg.width, |d| d.width);
+        let width = d.map_or(self.wanted.width, |d| d.width);
         let way = match lock(&self.c.options).way {
             Way::Auto => true,
             Way::Usb => self.key.is_none(),
             Way::Wifi => self.key.is_some(),
         };
         let paired = self.key.is_none() || *lock(&self.c.key) == self.key;
-        way && paired && !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.cfg
+        way && paired && !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.wanted
     }
     fn show(&mut self, pic: &Picture) {
         let draw = self.drawn.is_none_or(|t| self.c.watching() && t.elapsed() >= PREVIEW_EVERY);
@@ -387,6 +444,10 @@ impl Session for Live<'_> {
     }
     fn stats(&mut self, s: &Stats) {
         self.c.update(|t| (t.fps, t.mbps) = (s.fps(), s.mbps()));
+        self.measured += 1;
+        if self.measured == 5 {
+            self.log(&s.text()); // once it has settled
+        }
     }
     fn slow(&mut self, is: bool) {
         self.c.update(|t| t.slow = is);
@@ -436,6 +497,7 @@ pub fn run(c: &Control) -> AnyResult<()> {
     let tools = Tools::find()?;
     let (mut p, mut finder) = (Producer::create()?, Finder::default());
     let mut looked: Option<Instant> = None;
+    let mut lowered = Lowered::default();
     while !c.stopping() {
         let d = p.demand();
         c.update(|s| s.in_use = d.is_some());
@@ -450,18 +512,28 @@ pub fn run(c: &Control) -> AnyResult<()> {
             std::thread::sleep(Duration::from_millis(if wanted { 500 } else { 50 }));
             continue;
         };
-        let cfg = lock(&c.options).config(d.map_or(0, |d| d.width));
+        let options = lock(&c.options).clone();
+        let wanted = options.config(d.map_or(0, |d| d.width));
+        let name = c.state().phone;
+        let (ask, mode) = (Mode::of(&wanted), lowered.get(&name, &wanted.camera, Mode::of(&wanted)));
+        let cfg = options.with(mode);
         (c.log)(&format!("opening camera {} at {}x{}, {} fps", cfg.camera, cfg.width, cfg.height, cfg.fps));
-        c.update(|s| s.phase = Phase::Opening);
+        c.update(|s| (s.phase, s.lowered) = (Phase::Opening, (mode != ask).then_some((ask, mode))));
         lock(&c.pending).clear();
         let set = lock(&c.kept).line();
-        let gpu = lock(&c.options).gpu;
         let key = if let Phone::Wifi(_, k) = &phone { Some(k.clone()) } else { None };
-        let mut live = Live { c, cfg: cfg.clone(), key, p: &mut p, used: Instant::now(), drawn: None, spare: vec![], turner: Turner::default(), flat: vec![] };
-        let r = stream(&phone, &cfg, &set, gpu, Duration::from_secs(1), &mut live);
+        let mut live = Live { c, wanted, measured: 0, key, p: &mut p, used: Instant::now(), drawn: None, spare: vec![], turner: Turner::default(), flat: vec![] };
+        let r = stream(&phone, &cfg, &set, options.gpu, Duration::from_secs(1), &mut live);
         c.update(|s| (s.phase, s.fps, s.slow, s.status) = (Phase::Idle, 0.0, false, String::new()));
         match r {
             Ok(()) => (c.log)("phone camera closed"),
+            Err(e) if is_format_problem(&e.to_string()) => {
+                (c.log)(&format!("the phone cannot do this: {e}"));
+                if !lowered.next(&name, &cfg.camera, ask, mode) {
+                    c.fail("the phone refused every size and frame rate");
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
             Err(e) => {
                 (c.log)(&format!("lost the phone: {e}"));
                 use std::io::ErrorKind::*;
@@ -527,6 +599,23 @@ impl Session for Check {
     fn log(&mut self, s: &str) {
         println!("{s}");
     }
+}
+
+#[test]
+fn lower_modes_are_tried_and_remembered() {
+    let m = |width, height, fps| Mode { width, height, fps };
+    let (wanted, mut l, mut tried) = (m(3840, 2160, 60), Lowered::default(), vec![]);
+    loop {
+        tried.push(l.get("a", "0", wanted));
+        if !l.next("a", "0", wanted, *tried.last().unwrap()) {
+            break;
+        }
+    }
+    assert_eq!(tried, [wanted, m(1920, 1080, 60), m(1920, 1080, 30), m(1280, 720, 30)]);
+    assert_eq!(l.get("a", "0", wanted), wanted);
+    assert!(l.next("a", "0", wanted, wanted));
+    assert_eq!(l.get("a", "0", wanted), m(1920, 1080, 60));
+    assert_eq!((l.get("b", "0", wanted), l.get("a", "1", wanted)), (wanted, wanted));
 }
 
 /// Measures the phone link alone, without the virtual camera, applying `steps` one after another.

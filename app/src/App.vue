@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { backend, type Code, type Config, type Profile, type State, type Video } from "./backend";
+import { backend, type Code, type Config, type Mode, type Profile, type State, type Video } from "./backend";
 import Dial from "./Dial.vue";
 import { focusText, isoStops, lenses, nearest, pairs, range, shutterStops, shutterText } from "./lens";
 import { htmlLanguage, language, t } from "./text";
@@ -180,7 +180,8 @@ const message = computed((): { title: string; body: string; install?: boolean; p
     default: return { title: t.value.openingTitle, body: error.value };
   }
 });
-const KNOWN: Record<string, "silent" | "busy" | "taken" | "stranger" | "mismatch"> = {
+const KNOWN: Record<string, "silent" | "busy" | "taken" | "stranger" | "mismatch" | "refused"> = {
+  "the phone refused every size and frame rate": "refused",
   "the phone stopped answering": "silent",
   "another app is using the camera": "busy",
   "another app took the camera": "taken",
@@ -188,6 +189,20 @@ const KNOWN: Record<string, "silent" | "busy" | "taken" | "stranger" | "mismatch
   "the phone app and this program do not fit together; update both": "mismatch",
 };
 const error = computed(() => { const e = state.value?.error ?? ""; return KNOWN[e] ? t.value[KNOWN[e]] : e; });
+const lowered = computed(() => {
+  const m = live.value ? state.value?.lowered : null;
+  const name = (x: Mode) => `${x.width > 1920 ? "4K" : `${x.height}p`} ${x.fps} fps`;
+  return m ? t.value.lowered(name(m[0]), name(m[1])) : "";
+});
+
+// ---- diagnostics for problem reports
+const report = ref("");
+const copied = ref(false);
+async function copyReport() {
+  try { report.value = await backend.report(); } catch (e) { report.value = String(e); }
+  try { await navigator.clipboard.writeText(report.value); copied.value = true; } catch { copied.value = false; }
+}
+
 const installing = ref(false);
 async function install() {
   installing.value = true;
@@ -302,6 +317,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <div :class="{ held: wbMode !== 'auto' }"><dt>{{ t.wb }}</dt><dd>{{ wbMode === "manual" ? `${get("wb")} K` : wbMode === "lock" ? t.locked : t.auto }}</dd></div>
         <div><dt>{{ t.zoom }}</dt><dd>{{ Number(now.zoom ?? 1).toFixed(1) }}×</dd></div>
       </dl>
+      <p v-if="lowered" class="note" role="status">{{ lowered }}</p>
       <p v-if="live && state?.slow" class="note" role="status">{{ t.slow }}</p>
       <p v-if="problem || (error && !message?.body.includes(error))" class="problem" role="alert">{{ problem || error }}</p>
       <p class="hint">{{ t.hint }}</p>
@@ -381,7 +397,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
       </div>
     </aside>
 
-    <dialog ref="settings" aria-labelledby="settings-title" @click.self="settings?.close()">
+    <dialog ref="settings" aria-labelledby="settings-title" @close="report = ''" @click.self="settings?.close()">
       <div class="settings">
         <h1 id="settings-title">{{ t.settings }}</h1>
       <div class="group">
@@ -404,6 +420,16 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
             <button v-if="canCheck" class="text" @click="backend.checkUpdate()">{{ t.check }}</button></span>
         </div>
         <label class="row"><span>{{ t.autoCheck }}</span><input v-model="config.updates" type="checkbox" class="switch" /></label>
+      </div>
+      <div class="group">
+        <div class="row"><span>{{ t.report }}</span>
+          <span class="actions"><span v-if="report" class="checked" role="status">{{ copied ? t.copied : t.copyYourself }}</span>
+            <button class="text" @click="copyReport">{{ t.copyReport }}</button></span>
+        </div>
+        <template v-if="report">
+          <textarea readonly rows="8" :value="report" :aria-label="t.reportText"></textarea>
+          <p class="checked">{{ t.reportNote }}</p>
+        </template>
       </div>
         <button class="primary" @click="settings?.close()">{{ t.done }}</button>
       </div>

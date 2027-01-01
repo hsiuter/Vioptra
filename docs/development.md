@@ -37,7 +37,7 @@ The first build creates `.keys/`, which signs the phone app. Keep it: phones ref
 with another key.
 
 `pnpm dev` in `app/` shows the interface in a browser with made-up data. Add `?manual`, `?fast`,
-`?slow`, `?wifi`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
+`?slow`, `?lowered`, `?wifi`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
 The texts of both languages are in `app/src/text.ts`.
 
 ## Releasing
@@ -50,6 +50,17 @@ Installed copies read `latest.json` from the newest release (`app/src-tauri/src/
 an installer signed with `.keys/updater.key` for exactly the announced version. If that key is lost,
 nobody can update from inside the program any more. A fork needs its own key and address in
 `tauri.conf.json`.
+
+## When a phone cannot do a format
+
+The phone answers with an error starting with `unsupported format: `, and the PC tries the next lower one:
+1080p instead of 4K, then 30 fps instead of 60, then 720p (`Mode::lower` in
+`crates/vioptra-host/src/live.rs`). It remembers the result for that phone and lens until it is closed.
+To see this on a phone without 4K at 60 fps, run `vioptra phone --size 3840x2160 --fps 60` and open the camera.
+
+**Copy diagnostics** in the settings gives the state and the recent events (`crates/vioptra-host/src/journal.rs`).
+They are kept in memory only. Serial numbers, network addresses and the user's folder are replaced; pass
+anything else that identifies someone to `journal::hide`.
 
 ## How Wi-Fi works
 

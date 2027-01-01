@@ -14,7 +14,7 @@ use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry
 use vioptra_host::live::{self, Control, Options, Way};
 use vioptra_host::orient::Turn;
 use vioptra_host::phone::Tools;
-use vioptra_host::{settings, setup, wifi};
+use vioptra_host::{journal, settings, setup, wifi};
 
 type Controls = BTreeMap<String, String>;
 
@@ -168,7 +168,32 @@ fn preview(v: State<Vioptra>, window: WebviewWindow, seen: u64) -> Response {
 
 #[tauri::command(async)]
 fn install() -> Result<(), String> {
-    setup::elevated("--install").map_err(|e| e.to_string())
+    setup::elevated("--install").map_err(|e| {
+        journal::note(&format!("installing the camera: {e}"));
+        e.to_string()
+    })
+}
+
+/// What someone helping with a problem needs to know. Leaves out profile names, which are personal.
+#[tauri::command(async)]
+fn report(app: AppHandle, v: State<Vioptra>) -> String {
+    let (c, s) = (v.config.lock().unwrap().clone(), v.control.state());
+    let way = if s.wifi { "Wi-Fi" } else { "USB" };
+    let controls: Vec<_> = c.controls.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let or_none = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
+    let head = [
+        format!("Vioptra {}", app.package_info().version),
+        format!("Windows: {}", setup::windows_version()),
+        format!("Virtual camera installed: {}", if setup::installed().is_some() { "yes" } else { "no" }),
+        format!("Phone: {} by {way}, {:?}, paired: {}", or_none(&s.phone), s.phase, if s.paired { "yes" } else { "no" }),
+        format!("Chosen: connection {:?}, lens {}, {} at {} fps, {} Mb/s (0 = auto), turned {}, mirrored {}", c.way, c.camera, c.size, c.fps, c.mbps, c.rotate, c.mirror),
+        format!("Controls: {}", or_none(&controls.join(" "))),
+        format!("Picture: {}x{}, {:.1} fps, {:.1} Mb/s, used by a program: {}, slow Wi-Fi: {}", s.width, s.height, s.fps, s.mbps, s.in_use, s.slow),
+        format!("Lens: {}", or_none(&s.info)),
+        format!("Sensor: {}", or_none(&s.status)),
+        format!("Error: {}", or_none(&s.error)),
+    ];
+    journal::report(&head.join("\n"))
 }
 
 #[derive(Serialize)]
@@ -229,7 +254,10 @@ fn unpair(v: State<Vioptra>) {
 
 #[tauri::command(async)]
 fn install_app() -> Result<(), String> {
-    Tools::find().and_then(|t| t.install_app()).map_err(|e| e.to_string())
+    Tools::find().and_then(|t| t.install_app()).map_err(|e| {
+        journal::note(&format!("installing the phone app: {e}"));
+        e.to_string()
+    })
 }
 
 struct Tray {
@@ -288,7 +316,7 @@ fn main() {
     let mut thread = None;
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, set_tray, install_app, pair_start, pair_state, pair_stop, unpair, update::check_update, update::install_update])
+        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, report, set_tray, install_app, pair_start, pair_state, pair_stop, unpair, update::check_update, update::install_update])
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {

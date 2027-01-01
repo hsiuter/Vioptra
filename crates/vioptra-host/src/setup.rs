@@ -56,14 +56,24 @@ fn sweep(keep: Option<&PathBuf>) {
     }
 }
 
-/// The DLL Windows is told to load, if it is really there.
-pub fn installed() -> Option<PathBuf> {
+fn read(sub: &HSTRING, name: PCWSTR) -> Option<String> {
     let mut buf = [0u16; 512];
     let mut len = size_of_val(&buf) as u32;
-    let sub: HSTRING = format!("{}\\InprocServer32", key().to_string_lossy()).into();
-    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &sub, None, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) }.ok().ok()?;
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, sub, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) }.ok().ok()?;
     let n = buf.iter().position(|c| *c == 0)?;
-    Some(PathBuf::from(String::from_utf16_lossy(&buf[..n]))).filter(|p| p.exists())
+    Some(String::from_utf16_lossy(&buf[..n]))
+}
+
+/// The DLL Windows is told to load, if it is really there.
+pub fn installed() -> Option<PathBuf> {
+    let sub = format!("{}\\InprocServer32", key().to_string_lossy()).into();
+    read(&sub, PCWSTR::null()).map(PathBuf::from).filter(|p| p.exists())
+}
+
+/// Such as "25H2, build 26200".
+pub fn windows_version() -> String {
+    let get = |name| read(&"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion".into(), name).unwrap_or("?".into());
+    format!("{}, build {}", get(w!("DisplayVersion")), get(w!("CurrentBuild")))
 }
 
 /// Runs this program again as administrator with `arg` and waits; Windows asks the user first.
