@@ -11,8 +11,10 @@ watermark, ads or account.
 
 - **Up to 4K at 30 fps, or 1080p at 60 fps**, where the phone allows it.
 - **Appears as an ordinary camera** called “Vioptra” in Zoom, Teams, browsers and other apps. OBS is not needed.
-- **Manual ISO, shutter, focus and white balance**, set from the computer and saved in profiles.
-- **Rotate and mirror** the picture, for example with the phone upright in a stand.
+- **Manual ISO, shutter, focus and white balance**, set from the computer and saved in profiles. Or click the
+  preview to focus there.
+- **Rotate and mirror** the picture, for example with the phone upright in a stand. An upright picture can fill the frame.
+- **Pause** shows others a pause sign and turns the phone's camera off. Lenses and profiles can also be switched from the tray.
 - **USB or encrypted Wi-Fi.** It reconnects by itself, and lowers the picture quality for a while when Wi-Fi is slow.
 - **Works with the phone locked.** The phone's camera is on only while an app or the preview uses it.
 
@@ -88,7 +90,10 @@ DroidCam also offers 4K with Pro through its OBS plugin.</sub>
 
 - There is no sound. Use the computer's microphone or a headset.
 - Phones decide what they allow. The Galaxy S23+ does 60 fps only with automatic exposure, focus and white balance.
-- A picture turned by 90° or 270° has black bars at the sides, because programs expect a wide camera.
+- A picture turned by 90° or 270° has black bars at the sides, because programs expect a wide camera. **Fill** removes
+  them by enlarging the middle, which makes the picture a little softer.
+- HEVC, which needs less data, is off at first. It needs “HEVC Video Extensions” from the Microsoft Store on the computer.
+- You can pair several phones, but not tell apart two of the same model.
 - If the phone cannot do the chosen resolution or frame rate, Vioptra uses the next lower one and tells you.
 - 4K needs an app that asks for it, or **Resolution** set to 4K. Most video calls send much less.
 
@@ -99,6 +104,7 @@ DroidCam also offers 4K with Pro through its OBS plugin.</sub>
 | Phone not found by USB | Unlock the phone and look for the USB debugging question. Some cables only charge; try another. |
 | Phone not found by Wi-Fi | Open Vioptra on the phone. Guest and office networks often keep devices apart; use USB there. |
 | “Vioptra” is not in an app's camera list | Restart that app. |
+| Wi-Fi is slow | In the settings, set **Video format** to HEVC, or lower **Resolution**. |
 | Another app is using the camera | Close the camera app on the phone. |
 
 Still stuck? Open the settings, choose **Copy diagnostics** and paste the text into a
@@ -112,7 +118,7 @@ encrypted, and only a phone and computer you have paired can connect.
 [How that works](docs/development.md#how-wi-fi-works).
 
 To look for new versions, Vioptra contacts GitHub when it starts and once a day. As with any website, GitHub
-sees your IP address. You can turn this off in the settings under **Check automatically**.
+sees your IP address. You can turn this off in the settings under **Check for updates automatically**.
 The phone app contacts GitHub only when you tap **Check for a new version**.
 
 ## Contributing
