@@ -1,7 +1,7 @@
 //! Phone to virtual camera: opens the phone's lens only while an app uses the camera or someone
 //! watches the preview, and reconnects by itself. `Control` is how a terminal or window steers it.
 use crate::courier::Courier;
-use crate::decode::{small_rgba, Decoder, Picture};
+use crate::decode::{small_rgba, Codec, Decoder, Picture};
 use crate::flow::Flow;
 use crate::orient::{Turn, Turner};
 use crate::{journal, pattern};
@@ -40,12 +40,13 @@ pub struct Options {
     pub fps: u32,
     pub mbps: Option<u32>,
     pub gpu: bool,
+    pub codec: Codec,
     pub turn: Turn,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { way: Way::Auto, phone: String::new(), camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true, turn: Turn::default() }
+        Self { way: Way::Auto, phone: String::new(), camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true, codec: Codec::H264, turn: Turn::default() }
     }
 }
 
@@ -56,8 +57,14 @@ impl Options {
         self.with(Mode { width, height, fps: self.fps })
     }
     fn with(&self, m: Mode) -> Config {
-        let mbps = self.mbps.unwrap_or(if m.width > 1920 { 50 } else { 20 });
-        Config { camera: self.camera.clone(), width: m.width, height: m.height, fps: m.fps, mbps }
+        let usual = match (self.codec, m.width > 1920) {
+            (Codec::H264, true) => 50,
+            (Codec::H264, false) => 20,
+            (Codec::Hevc, true) => 32,
+            (Codec::Hevc, false) => 13,
+        };
+        let mbps = self.mbps.unwrap_or(usual);
+        Config { camera: self.camera.clone(), width: m.width, height: m.height, fps: m.fps, mbps, codec: self.codec }
     }
 }
 
@@ -159,7 +166,7 @@ trait Session {
 fn stream(phone: &Phone, cfg: &Config, set: &str, gpu: bool, every: Duration, on: &mut dyn Session) -> AnyResult<()> {
     let t = Instant::now();
     let mut s = phone.open(cfg, set)?;
-    let mut dec = Decoder::new(gpu)?;
+    let mut dec = None;
     let mut flow = matches!(phone, Phone::Wifi(..)).then(|| Flow::new(cfg.mbps as f64));
     let (mut setup, mut first, mut stats) = (vec![], true, Stats::new());
     while on.keep() {
@@ -168,6 +175,9 @@ fn stream(phone: &Phone, cfg: &Config, set: &str, gpu: bool, every: Duration, on
         }
         let mut data = match s.next_packet()? {
             Packet::Info(i) => {
+                // Phone apps before 0.4.0 know only H.264 and do not mention it.
+                let codec = if i.split(' ').any(|p| p == "codec=hevc") { Codec::Hevc } else { Codec::H264 };
+                dec = Some(Decoder::new(codec, gpu)?);
                 on.info(&i);
                 on.log(&format!("lens: {i}"));
                 if !i.contains("iso=") {
@@ -203,6 +213,7 @@ fn stream(phone: &Phone, cfg: &Config, set: &str, gpu: bool, every: Duration, on
             data = std::mem::take(&mut setup);
         }
         let mut n = 0;
+        let dec = dec.as_mut().ok_or("the phone sent a picture before saying what it is")?;
         dec.decode(&data, |p| {
             n += 1;
             on.show(p)
@@ -275,6 +286,8 @@ pub struct State {
     pub height: u32,
     pub fps: f64,
     pub mbps: f64,
+    /// This computer can decode HEVC.
+    pub hevc: bool,
     /// The bitrate is lowered because Wi-Fi is slow.
     pub slow: bool,
     /// The phone cannot do the first, so the second is used.
@@ -574,6 +587,8 @@ fn choose<'a>(tools: &'a Tools, devices: Vec<Device>, finder: &mut Finder, c: &C
 pub fn run(c: &Control) -> AnyResult<()> {
     let tools = Tools::find()?;
     let (mut p, mut finder) = (Producer::create()?, Finder::default());
+    let hevc = Codec::Hevc.works();
+    c.update(|s| s.hevc = hevc);
     let mut looked: Option<Instant> = None;
     let mut lowered = Lowered::default();
     while !c.stopping() {
@@ -606,7 +621,8 @@ pub fn run(c: &Control) -> AnyResult<()> {
         let wanted = options.config(d.map_or(0, |d| d.width));
         let name = c.state().phone;
         let (ask, mode) = (Mode::of(&wanted), lowered.get(&name, &wanted.camera, Mode::of(&wanted)));
-        let cfg = options.with(mode);
+        let codec = if hevc { options.codec } else { Codec::H264 };
+        let cfg = Options { codec, ..options.clone() }.with(mode);
         (c.log)(&format!("opening camera {} at {}x{}, {} fps", cfg.camera, cfg.width, cfg.height, cfg.fps));
         c.update(|s| (s.phase, s.lowered) = (Phase::Opening, (mode != ask).then_some((ask, mode))));
         lock(&c.pending).clear();

@@ -1,5 +1,6 @@
 //! Talks to the phone and exchanges video and settings over one connection. By USB it starts our
 //! camera program there over ADB, sent each time so that versions match; by Wi-Fi it uses the app.
+use crate::decode::Codec;
 use crate::journal;
 use crate::wifi::{self, Key};
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
@@ -135,17 +136,23 @@ pub struct Config {
     pub height: u32,
     pub fps: u32,
     pub mbps: u32,
+    /// What to ask for; the phone says in its first packet what it uses.
+    pub codec: Codec,
 }
 
 impl Config {
     fn args(&self) -> Vec<String> {
-        vec![
+        let mut v = vec![
             format!("camera={}", self.camera),
             format!("width={}", self.width),
             format!("height={}", self.height),
             format!("fps={}", self.fps),
             format!("bitrate={}", self.mbps * 1_000_000),
-        ]
+        ];
+        if self.codec == Codec::Hevc {
+            v.push("codec=hevc".into());
+        }
+        v
     }
 }
 

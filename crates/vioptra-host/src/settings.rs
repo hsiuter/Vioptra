@@ -3,6 +3,7 @@
 pub const HELP: &str = "\
 iso 50..3200 | auto        shutter 1/100 | 10ms | auto     ev -2..2 (automatic exposure only)
 focus 20cm | inf | auto    wb 5000 | lock | auto           zoom 0.6..10     torch on | off
+point 0.5/0.3 | off        focus on this spot of the unturned picture, 0/0 = top left
 auto = everything automatic                                show = what the camera uses now";
 
 /// Turns one or more comma-separated commands into the phone's `key=value` line.
@@ -17,7 +18,7 @@ fn one(text: &str) -> Result<String, String> {
     let number = |v: &str| v.parse::<f64>().ok().filter(|n| n.is_finite());
     let positive = |v: &str| number(v).filter(|n| *n > 0.0);
     let value = match (key, value) {
-        ("auto", "") => return Ok("iso=auto shutter=auto focus=auto wb=auto ev=auto".into()),
+        ("auto", "") => return Ok("iso=auto shutter=auto focus=auto point=off wb=auto ev=auto".into()),
         ("iso" | "shutter" | "focus" | "wb" | "ev", "auto") | ("wb", "lock") => value.to_string(),
         ("iso", v) => positive(v).ok_or_else(bad)?.round().to_string(),
         ("shutter", v) => {
@@ -41,11 +42,18 @@ fn one(text: &str) -> Result<String, String> {
         ("wb", v) => positive(v.trim_end_matches('k')).ok_or_else(bad)?.round().to_string(),
         ("ev", v) => number(v).ok_or_else(bad)?.to_string(),
         ("zoom", v) => positive(v.trim_end_matches('x')).ok_or_else(bad)?.to_string(),
+        ("point", v) if is_point(v) => v.into(),
         ("torch", "on") => "1".into(),
         ("torch", "off") => "0".into(),
         _ => return Err(bad()),
     };
     Ok(format!("{key}={value}"))
+}
+
+/// "off", or how far right and down in the lens's own picture, from 0 to 1.
+fn is_point(v: &str) -> bool {
+    let part = |s: &str| s.parse::<f64>().is_ok_and(|n| (0.0..=1.0).contains(&n));
+    v == "off" || v.split_once('/').is_some_and(|(x, y)| part(x) && part(y))
 }
 
 /// Whether a raw `key=value` from the window may be sent to the phone.
@@ -54,6 +62,7 @@ pub fn valid(key: &str, value: &str) -> bool {
     match key {
         "iso" | "shutter" | "focus" | "ev" | "zoom" => value == "auto" || number,
         "wb" => value == "auto" || value == "lock" || number,
+        "point" => is_point(value),
         "torch" => value == "0" || value == "1",
         _ => false,
     }
@@ -82,8 +91,8 @@ pub fn describe(status: &str) -> String {
 
 #[test]
 fn raw_settings_are_checked() {
-    assert!(valid("iso", "400") && valid("wb", "lock") && valid("ev", "-1.5") && valid("torch", "1"));
-    for (k, v) in [("iso", "4 x=1"), ("iso", "inf"), ("iso", "1\n"), ("camera", "1"), ("torch", "auto"), ("focus", "")] {
+    assert!(valid("iso", "400") && valid("wb", "lock") && valid("ev", "-1.5") && valid("torch", "1") && valid("point", "0.5/1") && valid("point", "off"));
+    for (k, v) in [("iso", "4 x=1"), ("iso", "inf"), ("iso", "1\n"), ("camera", "1"), ("torch", "auto"), ("focus", ""), ("point", "1.1/0"), ("point", "0.5"), ("point", "0.5/0 x=1")] {
         assert!(!valid(k, v), "{k}={v}");
     }
 }
@@ -94,7 +103,7 @@ fn commands_become_settings() {
         ("iso 400", "iso=400"), ("shutter 1/100", "shutter=10000000"), ("Shutter=10ms", "shutter=10000000"),
         ("focus 20cm", "focus=5.000"), ("focus 2m", "focus=0.500"), ("focus inf", "focus=0"), ("wb 5000K", "wb=5000"),
         ("wb lock", "wb=lock"), ("ev -1.5", "ev=-1.5"), ("torch on", "torch=1"), ("iso 100, zoom 2x", "iso=100 zoom=2"),
-        ("auto", "iso=auto shutter=auto focus=auto wb=auto ev=auto"),
+        ("auto", "iso=auto shutter=auto focus=auto point=off wb=auto ev=auto"), ("point 0.5/0.3", "point=0.5/0.3"),
     ] {
         assert_eq!(parse(typed).as_deref(), Ok(sent), "{typed}");
     }

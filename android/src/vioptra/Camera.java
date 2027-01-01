@@ -11,11 +11,13 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.ColorSpaceTransform;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.RggbChannelVector;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.MediaCodec;
+import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -63,9 +65,16 @@ final class Camera {
     private boolean waiting;
     private boolean manualFocus;
     private long reported;
+    /** The spot the lens was last told to focus on, or null. */
+    private String aimed;
+    /** The lens has yet to be told to focus there. */
+    private boolean aiming;
+    private long opened;
+    private final double shape;
 
     Camera(CameraManager manager, String asked, int width, int height, int fps, Session owner) throws Exception {
         this.fps = fps;
+        shape = (double) width / height;
         this.owner = owner;
         this.manager = manager;
         id = known(manager, asked);
@@ -188,6 +197,7 @@ final class Camera {
         s.append(" formats=").append(formats());
         s.append(" android=").append(Build.VERSION.RELEASE.replace(' ', '_'));
         s.append(" maker=").append(Build.MANUFACTURER.replace(' ', '_'));
+        s.append(" tap=" + (canAim() ? 1 : 0));
         s.append(" torch=" + (Boolean.TRUE.equals(about.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)) ? 1 : 0));
         return s.toString();
     }
@@ -289,6 +299,7 @@ final class Camera {
                     return;
                 }
                 session = s;
+                opened = System.nanoTime();
                 apply();
             }
 
@@ -307,6 +318,10 @@ final class Camera {
             if (v != null && !v.equals("auto") && !(k.equals("wb") && v.equals("lock"))) {
                 Double.parseDouble(v); // reject the whole line before anything changes
             }
+        }
+        String point = m.get("point");
+        if (point != null && !point.equals("off") && !point.matches("[01](\\.\\d+)?/[01](\\.\\d+)?")) {
+            throw new IllegalArgumentException("bad point " + point);
         }
         Map<String, String> copy = new HashMap<>(m);
         handler.post(() -> {
@@ -377,6 +392,12 @@ final class Camera {
     private void focus(CaptureRequest.Builder r) {
         Double diopters = number("focus");
         Float near = about.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        String spot = diopters == null ? spot() : null;
+        if (spot == null || !spot.equals(aimed)) {
+            aiming = spot != null;
+            aimed = spot;
+        }
+        r.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{spot == null ? new MeteringRectangle(0, 0, 0, 0, 0) : around(spot)});
         if (diopters != null && manualSensor && near != null && near > 0) {
             r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
             float target = new Range<>(0f, near).clamp(diopters.floatValue());
@@ -394,7 +415,51 @@ final class Camera {
             r.set(CaptureRequest.LENS_FOCUS_DISTANCE, target);
         } else {
             manualFocus = false;
-            r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+            r.set(CaptureRequest.CONTROL_AF_MODE, spot != null ? CaptureRequest.CONTROL_AF_MODE_AUTO : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        }
+    }
+
+    /** Whether this lens can focus on a chosen spot. */
+    private boolean canAim() {
+        Integer spots = about.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        int[] modes = about.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        return spots != null && spots > 0 && modes != null && Arrays.stream(modes).anyMatch(m -> m == CaptureRequest.CONTROL_AF_MODE_AUTO);
+    }
+
+    /** The wanted spot as "x/y" in the picture, or null. */
+    private String spot() {
+        String p = wanted.get("point");
+        return p == null || p.equals("off") || !canAim() ? null : p;
+    }
+
+    /** A square around the spot, in the sensor's coordinates. Zoom needs no thought: Android counts within the zoomed picture. */
+    private MeteringRectangle around(String spot) {
+        Rect all = about.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        // The picture is the largest part of the sensor, in its middle, that has its shape.
+        int w = (int) Math.min(all.width(), all.height() * shape), h = (int) Math.min(all.height(), all.width() / shape);
+        String[] p = spot.split("/");
+        int side = w / 10;
+        int x = (all.width() - w) / 2 + (int) (w * Double.parseDouble(p[0])) - side / 2;
+        int y = (all.height() - h) / 2 + (int) (h * Double.parseDouble(p[1])) - side / 2;
+        return new MeteringRectangle(Math.max(0, Math.min(x, all.width() - side)), Math.max(0, Math.min(y, all.height() - side)),
+                side, side, MeteringRectangle.METERING_WEIGHT_MAX);
+    }
+
+    /** Makes the lens focus once; it then stays there. */
+    private void aim() {
+        try {
+            for (int trigger : new int[]{CaptureRequest.CONTROL_AF_TRIGGER_CANCEL, CaptureRequest.CONTROL_AF_TRIGGER_START}) {
+                request.set(CaptureRequest.CONTROL_AF_TRIGGER, trigger);
+                if (highSpeed != null) {
+                    session.captureBurst(((CameraConstrainedHighSpeedCaptureSession) session).createHighSpeedRequestList(request.build()), null, handler);
+                } else {
+                    session.capture(request.build(), null, handler);
+                }
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            failure = "camera focus: " + e;
+        } finally {
+            request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
         }
     }
 
@@ -436,14 +501,21 @@ final class Camera {
                 apply();
             }
             long now = System.nanoTime();
+            // Right after opening, the picture is still too dark to focus on.
+            Integer light = r.get(CaptureResult.CONTROL_AE_STATE);
+            boolean bright = light == null || light != CaptureResult.CONTROL_AE_STATE_SEARCHING && light != CaptureResult.CONTROL_AE_STATE_INACTIVE;
+            if (aiming && session != null && (bright || now - opened > 1_500_000_000L)) {
+                aiming = false;
+                aim();
+            }
             if (now - reported > 500_000_000L) {
                 reported = now;
                 RggbChannelVector g = r.get(CaptureResult.COLOR_CORRECTION_GAINS);
-                String text = String.format(Locale.ROOT, "iso=%s shutter_ns=%s frame_ns=%s focus=%s gains=%s zoom=%s ae=%s af=%s awb=%s",
+                String text = String.format(Locale.ROOT, "iso=%s shutter_ns=%s frame_ns=%s focus=%s gains=%s zoom=%s ae=%s af=%s awb=%s af_state=%s",
                         iso, shutter, r.get(CaptureResult.SENSOR_FRAME_DURATION), r.get(CaptureResult.LENS_FOCUS_DISTANCE),
                         g == null ? null : String.format(Locale.ROOT, "%.2f/%.2f", g.getRed() / g.getGreenEven(), g.getBlue() / g.getGreenEven()),
                         r.get(CaptureResult.CONTROL_ZOOM_RATIO), r.get(CaptureResult.CONTROL_AE_MODE),
-                        r.get(CaptureResult.CONTROL_AF_MODE), r.get(CaptureResult.CONTROL_AWB_MODE));
+                        r.get(CaptureResult.CONTROL_AF_MODE), r.get(CaptureResult.CONTROL_AWB_MODE), r.get(CaptureResult.CONTROL_AF_STATE));
                 try {
                     owner.send(Session.STATUS, 0, text.getBytes(StandardCharsets.UTF_8));
                 } catch (IOException e) {

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vioptra_host::measure::{open_device, open_dll, Reader};
+use vioptra_host::decode::Codec;
 use vioptra_host::live::Way;
 use vioptra_host::phone::Tools;
 use vioptra_host::{live, pattern, settings, setup, wifi, AnyResult};
@@ -15,8 +16,9 @@ vioptra run [options]           show the camera and feed it a test pattern until
     --size 1920x1080 --fps 60 --seconds N
     --flap                   go silent for 5 s out of every 13, like an unplugged phone
 vioptra phone [options]         show the camera and feed it from an Android phone
-    --size 3840x2160 --fps 30 --mbps 20 --camera 0 --cpu --seconds N
+    --size 3840x2160 --fps 30 --mbps 20 --camera 0 --hevc --cpu --seconds N
     --set \"iso 400, shutter 1/100\"   starting settings; more can be typed while it runs
+    --phone MODEL            which one, if there are several
     --usb | --wifi           use only this way; otherwise the cable if there is one
     --check                  only measure the phone link, N seconds per --set (default 6)
 vioptra app                     put the Wi-Fi app on the phone that is plugged in
@@ -131,6 +133,7 @@ fn phone(args: &[String]) -> AnyResult<()> {
             "--camera" => o.camera = value()?.clone(),
             "--seconds" => seconds = Some(value()?.parse()?),
             "--set" => set.push(value()?.clone()),
+            "--hevc" => o.codec = Codec::Hevc,
             "--cpu" => o.gpu = false,
             "--usb" => o.way = Way::Usb,
             "--wifi" => o.way = Way::Wifi,

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { backend, type Code, type Config, type Mode, type Profile, type State, type Video, type Words } from "./backend";
-import Dial from "./Dial.vue";
-import { focusText, isoStops, lenses, nearest, pairs, range, shutterStops, shutterText } from "./lens";
+import Control from "./Control.vue";
+import Icon from "./Icon.vue";
+import Slider from "./Slider.vue";
+import { focusText, fromLens, isoStops, lenses, nearest, pairs, range, shutterStops, shutterText, toLens } from "./lens";
 import { htmlLanguage, language, t } from "./text";
 
 const state = ref<State | null>(null);
@@ -12,11 +14,6 @@ const settings = ref<HTMLDialogElement | null>(null);
 const problem = ref("");
 const naming = ref(false);
 const newName = ref("");
-// Eight teeth around the middle.
-const GEAR = Array.from({ length: 32 }, (_, i) => {
-  const r = i % 4 < 2 ? 10 : 7.4, a = ((i + (i % 2 ? -0.15 : 0.15)) * Math.PI) / 16;
-  return `${i ? "L" : "M"}${(12 + r * Math.cos(a)).toFixed(2)} ${(12 + r * Math.sin(a)).toFixed(2)}`;
-}).join("") + "Z";
 let alive = true;
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -87,7 +84,31 @@ const evRange = computed(() => range(info.value, "ev") ?? [-2, 2]);
 
 const focus = computed(() => shown("focus", "focus"));
 const focusMax = computed(() => range(info.value, "focus")?.[1] ?? 10);
-function focusMode(m: string) { set("focus", m === "auto" ? "auto" : (focus.value || 1).toFixed(2)); }
+/** Where the lens was told to focus, in its own picture. */
+const point = computed(() => {
+  const [x, y] = get("point").split("/").map(Number);
+  return !isManual("focus") && canTap.value && Number.isFinite(y) ? { x, y } : null;
+});
+const canTap = computed(() => live.value && info.value.tap === "1");
+const focusNow = computed(() => (isManual("focus") ? "manual" : point.value ? "point" : "auto"));
+const focusModes = computed(() => [
+  { key: "auto", label: t.value.auto }, ...(canTap.value ? [{ key: "point", label: t.value.spot }] : []), { key: "manual", label: t.value.manual, off: !canManual.value },
+]);
+function focusMode(m: string) {
+  set("focus", m === "manual" ? (focus.value || 1).toFixed(2) : "auto");
+  set("point", m === "point" ? "0.5/0.5" : "off");
+}
+const shape = computed(() => (state.value?.width || 16) / (state.value?.height || 9));
+/** Where that is in the preview; null if it was cut off. */
+const mark = computed(() => point.value && fromLens(point.value, config.value!, shape.value));
+const aim = computed(() => ({ "4": "sharp", "5": "failed" })[now.value.af_state] ?? "moving");
+function tap(e: MouseEvent) {
+  const c = e.currentTarget as HTMLElement;
+  const p = canTap.value && toLens({ x: e.offsetX / c.clientWidth, y: e.offsetY / c.clientHeight }, config.value!, shape.value);
+  if (!p) return;
+  set("focus", "auto");
+  set("point", `${p.x.toFixed(3)}/${p.y.toFixed(3)}`);
+}
 
 const wbMode = computed(() => (isManual("wb") ? "manual" : get("wb") === "lock" ? "lock" : "auto"));
 const kelvin = ref(5000);
@@ -111,7 +132,8 @@ const phones = computed(() => {
 // ---- lenses
 const lensList = computed(() => {
   const l = lenses(info.value.lenses || config.value?.lenses || "");
-  return l.length ? l : [{ id: config.value?.camera ?? "0", front: false, mm: 0 }];
+  // The widest first, as on phones; lenses on the front last.
+  return l.length ? l.sort((a, b) => Number(a.front) - Number(b.front) || a.mm - b.mm) : [{ id: config.value?.camera ?? "0", front: false, mm: 0 }];
 });
 /** The lens in use: the phone takes its main one if it does not have the chosen one. */
 const lensNow = computed({
@@ -119,15 +141,16 @@ const lensNow = computed({
     const id = config.value?.camera ?? "0", used = info.value.camera;
     return used && !lenses(info.value.lenses ?? "").some((l) => l.id === id) ? used : id;
   },
-  set: (id) => { config.value!.camera = id; },
+  set: (id) => { config.value!.camera = id; set("point", "off"); },
 });
 const otherLens = computed(() => live.value && lensNow.value !== config.value?.camera);
 const lensName = (l: { id: string; front: boolean; mm: number }) =>
   !l.mm ? `${t.value.lens} ${l.id}` : `${l.front ? t.value.front : t.value.back} ${l.mm} mm${!l.front && l.mm < 18 ? t.value.ultrawide : ""}`;
+const shortName = (l: { id: string; front: boolean; mm: number }) => (!l.mm ? `${t.value.lens} ${l.id}` : `${l.front ? t.value.frontShort : t.value.backShort} ${l.mm} mm`);
 watch(() => info.value.lenses, (l) => { if (l && config.value && config.value.lenses !== l) config.value.lenses = l; });
 
 // ---- profiles
-const videoNow = (): Video => ({ camera: config.value!.camera, size: config.value!.size, fps: config.value!.fps, mbps: config.value!.mbps, rotate: config.value!.rotate, mirror: config.value!.mirror });
+const videoNow = (): Video => ({ camera: config.value!.camera, size: config.value!.size, fps: config.value!.fps, mbps: config.value!.mbps, rotate: config.value!.rotate, mirror: config.value!.mirror, fill: config.value!.fill });
 const sameVideo = (v?: Partial<Video>) => !v || (Object.keys(v) as (keyof Video)[]).every((k) => v[k] === config.value![k]);
 // Several can match; one that also names the lens and format says more than the others.
 const matches = computed(() => { const m = config.value!.profiles.filter(fits); const full = m.filter((p) => p.video); return full.length ? full : m; });
@@ -135,7 +158,7 @@ const allAuto = computed(() => !matches.value.length && same({}, config.value!.c
 const inUse = (p: Profile) => matches.value.includes(p);
 const fits = (p: Profile) => sameVideo(p.video) && same(p.controls, config.value!.controls);
 function same(a: Record<string, string>, b: Record<string, string>) {
-  const off: Record<string, string> = { torch: "0", zoom: "1", ev: "0" };
+  const off: Record<string, string> = { torch: "0", zoom: "1", ev: "0", point: "off" };
   const value = (c: Record<string, string>, k: string) => {
     const v = c[k] ?? "auto";
     return v === "auto" ? off[k] ?? "auto" : isNaN(Number(v)) ? v : String(Number(v));
@@ -144,7 +167,7 @@ function same(a: Record<string, string>, b: Record<string, string>) {
 }
 function useProfile(c: Record<string, string>, video?: Partial<Video>) {
   Object.assign(config.value!, video);
-  const all = { iso: "auto", shutter: "auto", focus: "auto", wb: "auto", ev: "auto", zoom: "auto", torch: "0" };
+  const all = { iso: "auto", shutter: "auto", focus: "auto", point: "off", wb: "auto", ev: "auto", zoom: "auto", torch: "0" };
   config.value!.controls = { ...all, ...c };
 }
 function saveProfile() {
@@ -200,13 +223,13 @@ async function installApp() {
 const badge = computed(() => {
   const s = state.value;
   if (!s) return { tone: "", text: t.value.starting };
-  if (!s.installed) return { tone: "warn", text: t.value.notInstalled };
-  if (s.paused) return { tone: "warn", text: t.value.paused };
-  if (s.phase === "live") return s.in_use ? { tone: "on", text: t.value.inUse } : { tone: "ok", text: t.value.previewing };
-  if (s.phase === "idle" || s.phase === "opening") return { tone: "ok", text: t.value.standby };
-  return { tone: "warn", text: t.value.notConnected };
+  if (!s.installed) return { tone: "", text: t.value.notInstalled };
+  if (s.paused) return { tone: "", text: t.value.paused };
+  if (s.phase === "live") return s.in_use ? { tone: "used", text: t.value.inUse } : { tone: "preview", text: t.value.previewing };
+  if (s.phase === "idle" || s.phase === "opening") return { tone: "ready", text: t.value.standby };
+  return { tone: "", text: t.value.notConnected };
 });
-const message = computed((): { title: string; body: string; install?: boolean; pair?: boolean; resume?: boolean } | null => {
+const message = computed((): { title: string; body: string; steps?: string[]; install?: boolean; pair?: boolean; resume?: boolean } | null => {
   const s = state.value;
   if (!s || live.value) return null;
   if (!s.installed) return { title: t.value.installTitle, body: t.value.installBody, install: true };
@@ -215,7 +238,7 @@ const message = computed((): { title: string; body: string; install?: boolean; p
     case "no_phone": if (config.value?.phone && phones.value.length > 1) return { title: t.value.chosenTitle(config.value.phone), body: t.value.chosenBody };
       if (s.paired.length && config.value?.way !== "usb") return { title: t.value.notFoundTitle, body: t.value.notFoundBody };
       if (config.value?.way === "wifi") return { title: t.value.unpairedTitle, body: t.value.unpairedBody, pair: true };
-      return { pair: true, title: t.value.plugTitle, body: t.value.plugBody };
+      return { pair: true, title: t.value.plugTitle, body: t.value.plugBody, steps: t.value.plugSteps };
     case "unauthorized": return { title: t.value.allowTitle, body: t.value.allowBody };
     case "offline": return { title: t.value.offlineTitle, body: t.value.offlineBody };
     default: return { title: t.value.openingTitle, body: error.value };
@@ -343,69 +366,123 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
   <main v-if="config">
     <section class="view">
       <header>
-        <span class="badge" :class="badge.tone">{{ badge.text }}</span>
-        <span class="phone">{{ state?.phone }}<template v-if="state?.phone">　{{ state.wifi ? "Wi-Fi" : "USB" }}</template></span>
-        <span v-if="live" class="format">{{ state!.width }} × {{ state!.height }}　{{ state!.fps.toFixed(0) }} fps　{{ state!.mbps.toFixed(0) }} Mb/s</span>
-        <button v-if="state?.installed" class="pause" :aria-pressed="state.paused" @click="setPaused(!state.paused)">{{ state.paused ? t.resume : t.pause }}</button>
-        <button class="gear" :aria-label="t.settings" :title="t.settings" @click="openSettings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path :d="GEAR" /></svg>
-        </button>
+        <span class="tally" :class="badge.tone"><i></i>{{ badge.text }}</span>
+        <select v-if="phones.length > 1 || config.phone" v-model="config.phone" class="bare" :aria-label="t.phone">
+          <option value="">{{ t.anyPhone }}{{ !config.phone && state?.phone ? `（${state.phone}）` : "" }}</option><option v-for="p in phones" :key="p" :value="p">{{ p }}</option>
+        </select>
+        <span v-else-if="state?.phone">{{ state.phone }}</span>
+        <span v-if="state?.phone" class="dim">{{ state.wifi ? "Wi-Fi" : "USB" }}</span>
+        <span class="format"><template v-if="live"><span>{{ state!.width }} × {{ state!.height }}</span><span>{{ state!.fps.toFixed(0) }} fps</span><span>{{ state!.mbps.toFixed(0) }} Mb/s</span></template></span>
+        <button v-if="state?.installed" class="with-icon" :class="{ primary: state.paused }" @click="setPaused(!state.paused)"><Icon :name="state.paused ? 'play' : 'pause'" />{{ state.paused ? t.resume : t.pause }}</button>
+        <button class="only-icon" :aria-label="t.settings" :title="t.settings" @click="openSettings"><Icon name="gear" /></button>
       </header>
-      <div v-if="offer" class="update" role="status">
+      <div v-if="offer" class="offer" role="status">
         <span>{{ offer.text }}</span>
         <button v-if="offer.action" class="primary" @click="installUpdate">{{ offer.action }}</button>
       </div>
-      <div class="frame" :class="{ tall: pairing }">
-        <canvas v-show="live && !pairing" ref="canvas" width="640" height="360" :aria-label="t.preview"></canvas>
-        <div v-if="pairing" class="pairing">
-          <svg v-if="code && pairing === 'waiting'" :viewBox="`-3 -3 ${code.size + 6} ${code.size + 6}`" role="img" :aria-label="t.code"><path :d="code.path" /></svg>
-          <div v-if="pairing === 'waiting'">
-            <h1>{{ t.scanTitle }}</h1>
-            <ol>
-              <li>{{ t.scanApp }}
-                <button class="text" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? t.puttingApp : appStep === "done" ? t.hasApp : t.putApp }}</button></li>
-              <li>{{ t.scanWifi }}</li>
-              <li>{{ t.scanCode }}</li>
-            </ol>
-            <p v-if="appProblem" class="problem" role="alert">{{ appProblem }}</p>
-            <button @click="closePairing">{{ t.cancel }}</button>
-          </div>
-          <div v-else-if="pairing === 'done'"><h1>{{ t.pairedTitle }}</h1><p>{{ t.pairedBody }}</p></div>
-          <div v-else><h1>{{ t.expired }}</h1><button class="primary" @click="pair">{{ t.newCode }}</button> <button @click="closePairing">{{ t.cancel }}</button></div>
-        </div>
-        <div v-else-if="message" class="message">
-          <h1>{{ message.title }}</h1>
-          <p>{{ message.body }}</p>
-          <button v-if="message.install" class="primary" :disabled="installing" @click="install">{{ installing ? t.waitingForWindows : t.install }}</button>
-          <button v-if="message.resume" class="primary" @click="setPaused(false)">{{ t.resume }}</button>
-          <button v-if="message.pair" class="primary" @click="pair">{{ t.pairInstead }}</button>
-        </div>
-      </div>
-      <dl v-if="live" class="readout" :aria-label="t.readout">
-        <div :class="{ held: exposureManual }"><dt>ISO</dt><dd>{{ now.iso ?? "–" }}</dd></div>
-        <div :class="{ held: exposureManual }"><dt>{{ t.shutter }}</dt><dd>{{ shutterText(Number(now.shutter_ns)) }}</dd></div>
-        <div :class="{ held: isManual('focus') }"><dt>{{ t.focus }}</dt><dd>{{ now.focus && now.focus !== "null" ? focusText(Number(now.focus)) : "–" }}</dd></div>
-        <div :class="{ held: wbMode !== 'auto' }"><dt>{{ t.wb }}</dt><dd>{{ wbMode === "manual" ? `${get("wb")} K` : wbMode === "lock" ? t.locked : t.auto }}</dd></div>
-        <div><dt>{{ t.zoom }}</dt><dd>{{ Number(now.zoom ?? 1).toFixed(1) }}×</dd></div>
-      </dl>
-      <div v-if="!pairing && appOld" class="update" role="status">
+      <div v-if="!pairing && appOld" class="offer" role="status">
         <span>{{ appProblem || t.appOld }}</span>
         <button class="primary" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? t.puttingApp : t.putAppButton }}</button>
       </div>
+
+      <div class="stage" :class="{ open: !live || pairing }">
+        <div class="frame">
+          <div v-show="live && !pairing" class="picture" :class="{ aimable: canTap }" :title="canTap ? t.tapHint : undefined" @click="tap">
+            <canvas ref="canvas" width="640" height="360" :aria-label="t.preview"></canvas>
+            <i v-if="mark" class="mark" :class="aim" :style="{ left: `${mark.x * 100}%`, top: `${mark.y * 100}%` }"></i>
+          </div>
+          <div v-if="pairing" class="pairing">
+            <svg v-if="code && pairing === 'waiting'" :viewBox="`-3 -3 ${code.size + 6} ${code.size + 6}`" role="img" :aria-label="t.code"><path :d="code.path" /></svg>
+            <div v-if="pairing === 'waiting'">
+              <h1>{{ t.scanTitle }}</h1>
+              <ol>
+                <li>{{ t.scanApp }}
+                  <button class="text" :disabled="appStep === 'busy'" @click="installApp">{{ appStep === "busy" ? t.puttingApp : appStep === "done" ? t.hasApp : t.putApp }}</button></li>
+                <li>{{ t.scanWifi }}</li>
+                <li>{{ t.scanCode }}</li>
+              </ol>
+              <p v-if="appProblem" class="problem" role="alert">{{ appProblem }}</p>
+              <button @click="closePairing">{{ t.cancel }}</button>
+            </div>
+            <div v-else-if="pairing === 'done'" class="message"><h1>{{ t.pairedTitle }}</h1><p>{{ t.pairedBody }}</p></div>
+            <div v-else class="message"><h1>{{ t.expired }}</h1><div class="choices"><button class="primary" @click="pair">{{ t.newCode }}</button><button @click="closePairing">{{ t.cancel }}</button></div></div>
+          </div>
+          <div v-else-if="message" class="message">
+            <h1>{{ message.title }}</h1>
+            <p v-if="message.body">{{ message.body }}</p>
+            <ol v-if="message.steps"><li v-for="s in message.steps" :key="s">{{ s }}</li></ol>
+            <div class="choices">
+              <button v-if="message.install" class="primary" :disabled="installing" @click="install">{{ installing ? t.waitingForWindows : t.install }}</button>
+              <button v-if="message.resume" class="primary" @click="setPaused(false)">{{ t.resume }}</button>
+              <button v-if="message.pair" @click="pair">{{ t.pairInstead }}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="!pairing" class="tools">
+        <div v-if="lensList.length < 6" class="seg lenses" role="group" :aria-label="t.lens">
+          <button v-for="l in lensList" :key="l.id" :aria-pressed="lensNow === l.id" :title="lensName(l)" :aria-label="lensName(l)" @click="lensNow = l.id">{{ shortName(l) }}</button>
+        </div>
+        <select v-else v-model="lensNow" :aria-label="t.lens"><option v-for="l in lensList" :key="l.id" :value="l.id">{{ lensName(l) }}</option></select>
+        <div class="toggles">
+          <button v-if="config.rotate % 180" class="with-icon" :aria-pressed="config.fill" :title="t.fillHint" @click="config.fill = !config.fill"><Icon name="fill" />{{ t.fill }}</button>
+          <button class="with-icon" :aria-pressed="config.rotate !== 0" @click="config.rotate = (config.rotate + 90) % 360"><Icon name="rotate" />{{ t.rotate }} {{ config.rotate }}°</button>
+          <button class="with-icon" :aria-pressed="config.mirror" @click="config.mirror = !config.mirror"><Icon name="mirror" />{{ t.mirror }}</button>
+          <button class="with-icon" :aria-pressed="torch" :disabled="info.torch === '0'" @click="torch = !torch"><Icon name="light" />{{ t.torch }}</button>
+        </div>
+      </div>
+
+      <p v-if="otherLens" class="note" role="status">{{ t.otherLens }}</p>
       <p v-if="lowered" class="note" role="status">{{ lowered }}</p>
       <p v-if="live && state?.slow" class="note" role="status">{{ t.slow }}</p>
       <p v-if="problem || (error && !message?.body.includes(error))" class="problem" role="alert">{{ problem || error }}</p>
-      <p class="hint">{{ t.hint }}</p>
+      <p v-if="!state?.in_use && state?.installed && !pairing" class="hint">{{ t.hint }}</p>
     </section>
 
     <aside>
-      <div class="group">
-        <label v-if="phones.length > 1 || config.phone" class="row"><span>{{ t.phone }}</span>
-          <select v-model="config.phone"><option value="">{{ t.auto }}</option><option v-for="p in phones" :key="p" :value="p">{{ p }}</option></select>
-        </label>
-        <label class="row"><span>{{ t.lens }}</span>
-          <select v-model="lensNow"><option v-for="l in lensList" :key="l.id" :value="l.id">{{ lensName(l) }}</option></select>
-        </label>
+      <section class="control">
+        <div class="head"><h2>{{ t.profiles }}</h2><button class="text" @click="naming = !naming">{{ naming ? t.cancel : t.saveAs }}</button></div>
+        <form v-if="naming" class="naming" @submit.prevent="saveProfile">
+          <input v-model="newName" maxlength="24" :placeholder="t.nameExample" :aria-label="t.name" autofocus />
+          <button class="primary" :disabled="!newName.trim()">{{ t.save }}</button>
+        </form>
+        <ul class="profiles">
+          <li :class="{ used: allAuto }"><button :aria-pressed="allAuto" @click="useProfile({})">{{ t.allAuto }}</button></li>
+          <li v-for="p in config.profiles" :key="p.name" :class="{ used: inUse(p) }">
+            <button :aria-pressed="inUse(p)" :title="p.video ? undefined : t.oldProfile" @click="useProfile(p.controls, p.video)">{{ p.name }}</button>
+            <button class="remove" :aria-label="`${t.remove} ${p.name}`" :title="t.remove" @click="removeProfile(p.name)">×</button>
+          </li>
+        </ul>
+      </section>
+
+      <p v-if="live && !canManual" class="note">{{ t.only30 }}</p>
+
+      <Control :label="t.exposure" :text="exposureManual || !live ? '' : `ISO ${iso || '–'}　${shutterText(shutter)}`" :mode="exposureManual ? 'manual' : 'auto'"
+        :modes="[{ key: 'auto', label: t.auto }, { key: 'manual', label: t.manual, off: !canManual }]" @mode="exposure">
+        <template v-if="exposureManual">
+          <Slider label="ISO" :text="String(iso || '–')" :value="nearest(isos, iso || 400)" :min="0" :max="isos.length - 1" @move="(i) => set('iso', isos[i])" />
+          <Slider :label="t.shutter" :text="shutterText(shutter)" :value="nearest(shutters, shutter || 16666667)" :min="0" :max="shutters.length - 1" @move="(i) => set('shutter', shutters[i])" />
+        </template>
+        <Slider v-else :label="t.ev" :text="`${ev > 0 ? '+' : ''}${ev.toFixed(1)}`" :value="ev" :min="evRange[0]" :max="evRange[1]" :step="0.1" @move="(v) => set('ev', v)" />
+      </Control>
+
+      <Control :label="t.focus" :text="isNaN(focus) || focusNow === 'manual' ? '' : focusText(focus)" :mode="focusNow" :modes="focusModes" @mode="focusMode">
+        <Slider v-if="focusNow === 'manual'" :label="t.distance" :text="isNaN(focus) ? '–' : focusText(focus)" :value="focus || 0" :min="0" :max="focusMax" :step="0.05" @move="(v) => set('focus', v)" />
+        <p v-else-if="canTap" class="dim small">{{ focusNow === "point" ? (aim === "failed" ? t.spotFailed : t.spotHeld) : t.tapHint }}</p>
+      </Control>
+
+      <Control :label="t.wb" text="" :mode="wbMode" :modes="[{ key: 'auto', label: t.auto }, { key: 'lock', label: t.lock, off: !canManual }, { key: 'manual', label: t.manual, off: !canManual }]" @mode="whiteBalance">
+        <Slider v-if="wbMode === 'manual'" :label="t.kelvin" :text="`${get('wb')} K`" :value="kelvin" :min="2000" :max="10000" :step="100" @move="moveKelvin" />
+      </Control>
+
+      <section class="control">
+        <div class="head"><h2>{{ t.zoom }}</h2><output>{{ zoom.toFixed(1) }}×</output><button v-if="zoom !== 1" class="text" @click="set('zoom', 'auto')">{{ t.reset }}</button></div>
+        <Slider :label="t.zoom" text="" :value="zoomPos" :min="Math.log2(zoomRange[0])" :max="Math.log2(zoomRange[1])" :step="0.01" @move="setZoom" />
+      </section>
+
+      <section class="control">
+        <h2>{{ t.picture }}</h2>
         <label class="row"><span>{{ t.size }}</span>
           <select v-model="config.size">
             <option value="auto">{{ t.byApp }}</option><option v-for="s in sizes" :key="s.id" :value="s.id" :disabled="!s.ok">{{ s.name }}</option>
@@ -422,97 +499,44 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
             <option :value="0">{{ t.auto }}</option><option v-for="m in [8, 12, 20, 35, 50, 80]" :key="m" :value="m">{{ m }} Mb/s</option>
           </select>
         </label>
-        <div class="row"><span>{{ t.rotate }}</span>
-          <div class="seg" role="group" :aria-label="t.rotate">
-            <button v-for="d in [0, 90, 180, 270]" :key="d" :aria-pressed="config.rotate === d" @click="config.rotate = d">{{ d }}°</button>
-          </div>
-        </div>
-        <label class="row"><span>{{ t.mirror }}</span><input v-model="config.mirror" type="checkbox" class="switch" /></label>
-      </div>
-
-      <p v-if="otherLens" class="note">{{ t.otherLens }}</p>
-      <p v-if="live && !canManual" class="note">{{ t.only30 }}</p>
-
-      <div class="group">
-        <Dial label="ISO" :text="iso ? String(iso) : '–'" :manual="exposureManual" :disabled="!canManual" :index="nearest(isos, iso || 400)"
-          :max="isos.length - 1" @mode="exposure" @move="(i) => set('iso', isos[i])" />
-        <Dial :label="t.shutter" :text="shutterText(shutter)" :manual="exposureManual" :disabled="!canManual" :index="nearest(shutters, shutter || 16666667)"
-          :max="shutters.length - 1" @mode="exposure" @move="(i) => set('shutter', shutters[i])" />
-        <label v-if="!exposureManual" class="slide"><span>{{ t.ev }}</span><output>{{ ev > 0 ? "+" : "" }}{{ ev.toFixed(1) }}</output>
-          <input type="range" :min="evRange[0]" :max="evRange[1]" step="0.1" :value="ev" @input="set('ev', ($event.target as HTMLInputElement).value)" />
-        </label>
-      </div>
-
-      <div class="group">
-        <Dial :label="t.focus" :text="isNaN(focus) ? '–' : focusText(focus)" :manual="isManual('focus')" :disabled="!canManual" :index="focus || 0"
-          :max="focusMax" :step="0.05" @mode="focusMode" @move="(v) => set('focus', v)" />
-        <Dial :label="t.wb" :text="wbMode === 'manual' ? `${get('wb')} K` : ''" :manual="wbMode === 'manual'" :mode="wbMode" :disabled="!canManual"
-          :modes="[{ key: 'auto', label: t.auto }, { key: 'lock', label: t.lock }, { key: 'manual', label: t.manual }]"
-          :index="kelvin" :min="2000" :max="10000" :step="100" @mode="whiteBalance" @move="moveKelvin" />
-      </div>
-
-      <div class="group">
-        <label class="slide"><span>{{ t.zoom }}</span><output>{{ zoom.toFixed(1) }}×</output>
-          <input type="range" :min="Math.log2(zoomRange[0])" :max="Math.log2(zoomRange[1])" step="0.01" :value="zoomPos"
-            @input="setZoom(Number(($event.target as HTMLInputElement).value))" />
-        </label>
-        <label class="row"><span>{{ t.torch }}</span><input v-model="torch" type="checkbox" class="switch" :disabled="info.torch === '0'" /></label>
-      </div>
-
-      <div class="group">
-        <div class="row"><span>{{ t.profiles }}</span><button class="text" @click="naming = !naming">{{ naming ? t.cancel : t.saveAs }}</button></div>
-        <form v-if="naming" class="naming" @submit.prevent="saveProfile">
-          <input v-model="newName" maxlength="24" :placeholder="t.nameExample" :aria-label="t.name" autofocus />
-          <button class="primary" :disabled="!newName.trim()">{{ t.save }}</button>
-        </form>
-        <ul class="profiles">
-          <li><button :aria-pressed="allAuto" @click="useProfile({})">{{ t.allAuto }}</button></li>
-          <li v-for="p in config.profiles" :key="p.name">
-            <button :aria-pressed="inUse(p)" :title="p.video ? undefined : t.oldProfile" @click="useProfile(p.controls, p.video)">{{ p.name }}</button>
-            <button class="remove" :aria-label="`${t.remove} ${p.name}`" @click="removeProfile(p.name)">×</button>
-          </li>
-        </ul>
-      </div>
+      </section>
     </aside>
 
     <dialog ref="settings" aria-labelledby="settings-title" @close="report = ''" @click.self="settings?.close()">
       <div class="settings">
-        <h1 id="settings-title">{{ t.settings }}</h1>
-      <div class="group">
-        <label class="row"><span>{{ t.way }}</span>
-          <select v-model="config.way"><option value="auto">{{ t.auto }}</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
-        </label>
-        <div class="row"><span>{{ t.pairing }}</span>
-          <span class="actions"><button class="text" @click="settings?.close(); pair()">{{ state?.paired.length ? t.pairMore : t.pair }}</button></span>
-        </div>
-        <div v-for="p in state?.paired" :key="p" class="row"><span class="checked">{{ p || t.unnamed }}</span>
-          <button class="text" :aria-label="`${t.unpair} ${p}`" @click="unpair(p)">{{ t.unpair }}</button>
-        </div>
-      </div>
-      <div class="group">
-        <label class="row"><span>{{ t.language }}</span>
-          <select v-model="config.language"><option value="auto">{{ t.system }}</option><option value="zh">繁體中文</option><option value="en">English</option></select>
-        </label>
-        <label class="row"><span>{{ t.autostart }}</span><input v-model="autostart" type="checkbox" class="switch" @change="setAutostart" /></label>
-      </div>
-      <div class="group">
-        <div class="row"><span>{{ t.version }} {{ state?.version }}</span>
-          <span class="actions"><span class="checked" role="status">{{ checked }}</span>
-            <button v-if="canCheck" class="text" @click="backend.checkUpdate()">{{ t.check }}</button></span>
-        </div>
-        <label class="row"><span>{{ t.autoCheck }}</span><input v-model="config.updates" type="checkbox" class="switch" /></label>
-      </div>
-      <div class="group">
-        <div class="row"><span>{{ t.report }}</span>
-          <span class="actions"><span v-if="report" class="checked" role="status">{{ copied ? t.copied : t.copyYourself }}</span>
-            <button class="text" @click="copyReport">{{ t.copyReport }}</button></span>
-        </div>
-        <template v-if="report">
-          <textarea readonly rows="8" :value="report" :aria-label="t.reportText"></textarea>
-          <p class="checked">{{ t.reportNote }}</p>
-        </template>
-      </div>
-        <button class="primary" @click="settings?.close()">{{ t.done }}</button>
+        <div class="head"><h1 id="settings-title">{{ t.settings }}</h1><button class="primary" @click="settings?.close()">{{ t.done }}</button></div>
+        <section>
+          <h2>{{ t.connection }}</h2>
+          <label class="row"><span>{{ t.way }}</span>
+            <select v-model="config.way"><option value="auto">{{ t.auto }}</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
+          </label>
+          <label class="row"><span>{{ t.codec }}</span>
+            <select v-model="config.codec"><option value="h264">{{ t.h264 }}</option><option value="hevc" :disabled="!state?.hevc">HEVC{{ state?.hevc ? "" : t.not }}</option></select>
+          </label>
+          <p class="dim small">{{ state?.hevc ? (config.codec === "hevc" && live && info.codec !== "hevc" ? t.noHevcPhone : t.hevcHint) : t.noHevcPc }}</p>
+          <div v-for="p in state?.paired" :key="p" class="row"><span>{{ p || t.unnamed }}<span class="dim">　{{ t.pairedWith }}</span></span>
+            <button class="text" :aria-label="`${t.unpair} ${p}`" @click="unpair(p)">{{ t.unpair }}</button>
+          </div>
+          <div class="row"><span>{{ t.pairing }}</span><button @click="settings?.close(); pair()">{{ state?.paired.length ? t.pairMore : t.pair }}</button></div>
+        </section>
+        <section>
+          <h2>{{ t.program }}</h2>
+          <label class="row"><span>{{ t.language }}</span>
+            <select v-model="config.language"><option value="auto">{{ t.system }}</option><option value="zh">繁體中文</option><option value="en">English</option></select>
+          </label>
+          <label class="row"><span>{{ t.autostart }}</span><input v-model="autostart" type="checkbox" class="switch" @change="setAutostart" /></label>
+          <label class="row"><span>{{ t.autoCheck }}</span><input v-model="config.updates" type="checkbox" class="switch" /></label>
+          <div class="row"><span>{{ t.version }} {{ state?.version }}<span class="dim" role="status">　{{ checked }}</span></span>
+            <button v-if="canCheck" @click="backend.checkUpdate()">{{ t.check }}</button>
+          </div>
+          <div class="row"><span>{{ t.report }}<span v-if="report" class="dim" role="status">　{{ copied ? t.copied : t.copyYourself }}</span></span>
+            <button @click="copyReport">{{ t.copyReport }}</button>
+          </div>
+          <template v-if="report">
+            <textarea readonly rows="8" :value="report" :aria-label="t.reportText"></textarea>
+            <p class="dim small">{{ t.reportNote }}</p>
+          </template>
+        </section>
       </div>
     </dialog>
   </main>

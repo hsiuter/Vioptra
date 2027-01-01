@@ -4,10 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import type { Language } from "./text";
 
 export type Controls = Record<string, string>;
-export interface Video { camera: string; size: string; fps: number; mbps: number; rotate: number; mirror: boolean }
+export interface Video { camera: string; size: string; fps: number; mbps: number; rotate: number; mirror: boolean; fill: boolean }
 export interface Profile { name: string; controls: Controls; video?: Partial<Video> }
 export interface Config extends Video {
-  way: "auto" | "usb" | "wifi"; phone: string;
+  way: "auto" | "usb" | "wifi"; phone: string; codec: "h264" | "hevc";
   language: Language; updates: boolean;
   controls: Controls; profiles: Profile[]; lenses: string;
 }
@@ -19,7 +19,7 @@ export interface Update {
 export interface Mode { width: number; height: number; fps: number }
 export interface State {
   phase: Phase; paused: boolean; error: string; phone: string; in_use: boolean; wifi: boolean; app: string; paired: string[]; phones: string[];
-  width: number; height: number; fps: number; mbps: number; slow: boolean; lowered: [Mode, Mode] | null; info: string; status: string; installed: boolean;
+  width: number; height: number; fps: number; mbps: number; slow: boolean; hevc: boolean; lowered: [Mode, Mode] | null; info: string; status: string; installed: boolean;
   version: string; update: Update;
 }
 export interface Code { size: number; path: string }
@@ -80,8 +80,8 @@ function fake(): Backend {
   const fast = q.has("fast");
   let paired = q.has("phones") ? ["SM-S9160", "Pixel 9"] : q.has("wifi") || q.has("paired") ? ["SM-S9160"] : [];
   let c: Config = {
-    way: "auto", phone: "", language: (q.get("lang") ?? "auto") as Language, updates: true, camera: q.get("lens") ?? "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, rotate: 0, mirror: false, lenses: "",
-    controls: q.has("manual") ? { iso: "400", shutter: "8333333", focus: "3.3", wb: "5000" } : {},
+    way: "auto", phone: "", language: (q.get("lang") ?? "auto") as Language, updates: true, camera: q.get("lens") ?? "0", size: "auto", fps: fast ? 60 : 30, mbps: 0, rotate: Number(q.get("rotate") ?? 0), mirror: false, fill: q.has("fill"), codec: "h264", lenses: "",
+    controls: q.has("point") ? { point: q.get("point") || "0.3/0.4" } : q.has("manual") ? { iso: "400", shutter: "8333333", focus: "3.3", wb: "5000" } : {},
     profiles: [{ name: en ? "Meeting" : "會議", controls: {} }, { name: en ? "Desk at night" : "夜間書桌", controls: { iso: "800" } }],
   };
   const used = (k: string, auto: string) => (isNaN(Number(c.controls[k])) ? auto : c.controls[k]);
@@ -89,15 +89,15 @@ function fake(): Backend {
   return {
     state: async () => ({
       phase: paused && live ? "idle" : phase, paused, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), app: q.get("app") ?? "", paired, phones: paired,
-      width: 1920, height: 1080, fps: live ? 29.97 : 0, mbps: q.has("slow") ? 5.8 : 24.6, slow: q.has("slow"),
+      width: 1920, height: 1080, fps: live ? 29.97 : 0, mbps: q.has("slow") ? 5.8 : 24.6, slow: q.has("slow"), hevc: !q.has("nohevc"),
       lowered: q.has("lowered") ? [{ width: 3840, height: 2160, fps: 30 }, { width: 1920, height: 1080, fps: 30 }] : null, installed: !q.has("setup"), version: "0.4.0", update,
-      info: live ? `camera=0 sensor_fps=30 formats=${q.get("formats") ?? "3840x2160@30,1920x1080@30,1920x1080@60,1280x720@30,1280x720@60"} ${ranges}ev=-2.0..2.0 zoom=0.6..10.0 lenses=0/back/23,1/front/25,2/back/13,3/front/30 torch=1` : "",
-      status: live ? `iso=${used("iso", "1131")} shutter_ns=${used("shutter", "16666666")} frame_ns=33333333 focus=${used("focus", "4.76")} gains=1.43/2.17 zoom=1.0 ae=1 af=3 awb=1` : "",
+      info: live ? `camera=0 sensor_fps=30 formats=${q.get("formats") ?? "3840x2160@30,1920x1080@30,1920x1080@60,1280x720@30,1280x720@60"} ${ranges}ev=-2.0..2.0 zoom=0.6..10.0 lenses=0/back/23,1/front/25,2/back/13,3/front/30 tap=1 torch=1 codec=h264` : "",
+      status: live ? `iso=${used("iso", "1131")} shutter_ns=${used("shutter", "16666666")} frame_ns=33333333 focus=${used("focus", "4.76")} gains=1.43/2.17 zoom=1.0 ae=1 af=3 awb=1 af_state=4` : "",
     }),
     loadConfig: async () => c,
     setConfig: async (n) => { c = structuredClone(n); },
     preview: async (seen) => {
-      if (!live || seen) return new ArrayBuffer(0);
+      if (!live || seen || paused) return new ArrayBuffer(0);
       const w = 640, h = 360, b = new ArrayBuffer(16 + w * h * 4), d = new DataView(b), p = new Uint8Array(b, 16);
       d.setUint32(0, w, true); d.setUint32(4, h, true); d.setBigUint64(8, 1n, true);
       for (let i = 0; i < w * h; i++) {

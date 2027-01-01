@@ -3,6 +3,7 @@ package vioptra;
 import android.hardware.camera2.CameraManager;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Bundle;
 import android.view.Surface;
@@ -70,10 +71,7 @@ final class Session {
             int width = Integer.parseInt(o.get("width")), height = Integer.parseInt(o.get("height"));
             int fps = Integer.parseInt(o.get("fps"));
             camera = new Camera(manager, o.get("camera"), width, height, fps, this);
-            send(INFO, 0, camera.info().getBytes(StandardCharsets.UTF_8));
-            camera.requireFormat();
-
-            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
             f.setInteger(MediaFormat.KEY_BIT_RATE, Integer.parseInt(o.get("bitrate")));
             f.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
@@ -84,7 +82,14 @@ final class Session {
             if (camera.sensorFps() > fps) {
                 f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps * 16 / 15f); // exactly fps loses a few frames; the PC trims the surplus
             }
-            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            String encoderName = "hevc".equals(o.get("codec")) ? new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(f) : null;
+            boolean hevc = encoderName != null;
+            if (!hevc) {
+                f.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_AVC);
+            }
+            send(INFO, 0, (camera.info() + " codec=" + (hevc ? "hevc" : "h264")).getBytes(StandardCharsets.UTF_8));
+            camera.requireFormat();
+            codec = hevc ? MediaCodec.createByCodecName(encoderName) : MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             try {
                 codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 surface = codec.createInputSurface();

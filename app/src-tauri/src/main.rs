@@ -11,6 +11,7 @@ use tauri::ipc::Response;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
+use vioptra_host::decode::Codec;
 use vioptra_host::live::{self, Control, Options, Way};
 use vioptra_host::orient::Turn;
 use vioptra_host::phone::Tools;
@@ -39,6 +40,9 @@ struct Video {
     rotate: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mirror: Option<bool>,
+    /// Missing in profiles saved before 0.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fill: Option<bool>,
 }
 
 /// What the window edits and what is kept on disk.
@@ -61,6 +65,9 @@ struct Config {
     /// Degrees clockwise: 0, 90, 180 or 270.
     rotate: u32,
     mirror: bool,
+    /// Fill the picture when it is turned on its side, rather than show all of it.
+    fill: bool,
+    codec: Codec,
     /// Kept, so that a restart does not turn the camera on; only `set_paused` changes it.
     paused: bool,
     controls: Controls,
@@ -72,7 +79,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            language: "auto".into(), updates: true, way: Way::Auto, phone: String::new(), camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false, paused: false,
+            language: "auto".into(), updates: true, way: Way::Auto, phone: String::new(), camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false, fill: false, codec: Codec::H264, paused: false,
             controls: Default::default(), profiles: vec![], lenses: String::new(),
         }
     }
@@ -87,12 +94,14 @@ impl Config {
         }
         self.controls = ["iso", "shutter", "focus", "wb", "ev", "zoom"].map(|k| (k.into(), "auto".into())).into();
         self.controls.insert("torch".into(), "0".into());
+        self.controls.insert("point".into(), "off".into());
         let Some(p) = p else { return };
         self.controls.extend(p.controls);
         if let Some(v) = p.video {
             (self.camera, self.size, self.fps, self.mbps) = (v.camera, v.size, v.fps, v.mbps);
             self.rotate = v.rotate.unwrap_or(self.rotate);
             self.mirror = v.mirror.unwrap_or(self.mirror);
+            self.fill = v.fill.unwrap_or(self.fill);
         }
     }
 
@@ -110,9 +119,9 @@ impl Config {
         if !matches!(self.rotate, 0 | 90 | 180 | 270) {
             return Err(format!("unsupported rotation {}", self.rotate));
         }
-        let turn = Turn { quarters: (self.rotate / 90) as u8, mirror: self.mirror };
+        let turn = Turn { quarters: (self.rotate / 90) as u8, mirror: self.mirror, fill: self.fill };
         let mbps = (self.mbps > 0).then_some(self.mbps.min(200));
-        Ok(Options { way: self.way, phone: self.phone.clone(), camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true, turn })
+        Ok(Options { way: self.way, phone: self.phone.clone(), camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true, codec: self.codec, turn })
     }
 }
 
@@ -210,10 +219,10 @@ fn report(app: AppHandle, v: State<Vioptra>) -> String {
         format!("Phone: {} by {way}, {:?}, paired: {}", or_none(&s.phone), s.phase, s.paired.len()),
         format!("Phones to choose from: {}, chosen: {}", or_none(&s.phones.join(", ")), if c.phone.is_empty() { "first" } else { &c.phone }),
         format!("Phone app: {}", or_none(&s.app)),
-        format!("Chosen: connection {:?}, lens {}, {} at {} fps, {} Mb/s (0 = auto), turned {}, mirrored {}", c.way, c.camera, c.size, c.fps, c.mbps, c.rotate, c.mirror),
+        format!("Chosen: connection {:?}, lens {}, {} at {} fps, {} Mb/s (0 = auto), {:?}, turned {}, filled {}, mirrored {}", c.way, c.camera, c.size, c.fps, c.mbps, c.codec, c.rotate, c.fill, c.mirror),
         format!("Paused: {}, starts with Windows: {}", s.paused, setup::starts_with_windows()),
         format!("Controls: {}", or_none(&controls.join(" "))),
-        format!("Picture: {}x{}, {:.1} fps, {:.1} Mb/s, used by a program: {}, slow Wi-Fi: {}", s.width, s.height, s.fps, s.mbps, s.in_use, s.slow),
+        format!("Picture: {}x{}, {:.1} fps, {:.1} Mb/s, used by a program: {}, slow Wi-Fi: {}, can decode HEVC: {}", s.width, s.height, s.fps, s.mbps, s.in_use, s.slow, s.hevc),
         format!("Lens: {}", or_none(&s.info)),
         format!("Sensor: {}", or_none(&s.status)),
         format!("Error: {}", or_none(&s.error)),
@@ -368,7 +377,10 @@ fn on_tray(app: &AppHandle, id: &str) {
         None if id == "quit" => return app.exit(0),
         None if id == "pause" => set_paused(app.clone(), !app.state::<Vioptra>().control.paused()),
         Some(("profile", name)) => change(app, |c| c.use_profile(name)),
-        Some(("lens", lens)) => change(app, |c| c.camera = lens.into()),
+        Some(("lens", lens)) => change(app, |c| {
+            c.camera = lens.into();
+            c.controls.insert("point".into(), "off".into()); // it was a spot in the other lens's picture
+        }),
         _ => return show(app),
     };
     if let Err(e) = r {
@@ -503,7 +515,7 @@ mod tests {
 
     #[test]
     fn profiles_keep_the_lens_and_format() {
-        let video = Video { camera: "2".into(), size: "1920x1080".into(), fps: 60, mbps: 35, rotate: Some(90), mirror: Some(true) };
+        let video = Video { camera: "2".into(), size: "1920x1080".into(), fps: 60, mbps: 35, rotate: Some(90), mirror: Some(true), fill: Some(true) };
         let c = Config { profiles: vec![Profile { name: "a".into(), controls: Controls::new(), video: Some(video.clone()) }], ..Default::default() };
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.profiles[0].video, Some(video));
@@ -519,7 +531,7 @@ mod tests {
 
     #[test]
     fn a_profile_replaces_the_controls() {
-        let video = Video { camera: "2".into(), size: "auto".into(), fps: 60, mbps: 8, rotate: None, mirror: Some(true) };
+        let video = Video { camera: "2".into(), size: "auto".into(), fps: 60, mbps: 8, rotate: None, mirror: Some(true), fill: None };
         let p = |name: &str, video| Profile { name: name.into(), controls: [("iso".to_string(), "400".to_string())].into(), video };
         let mut c = Config { rotate: 180, controls: [("zoom".to_string(), "2".to_string())].into(), profiles: vec![p("a", Some(video)), p("b", None)], ..Default::default() };
         c.use_profile("gone");
@@ -534,7 +546,7 @@ mod tests {
     #[test]
     fn turning_is_checked() {
         let turn = |rotate| Config { rotate, mirror: true, ..Default::default() }.options().map(|o| o.turn);
-        assert_eq!(turn(270), Ok(Turn { quarters: 3, mirror: true }));
+        assert_eq!(turn(270), Ok(Turn { quarters: 3, mirror: true, fill: false }));
         assert!(turn(45).is_err() && turn(360).is_err());
     }
 }

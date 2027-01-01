@@ -35,3 +35,23 @@ export const lenses = (list: string): Lens[] =>
     const [id, facing, mm] = l.split("/");
     return { id, front: facing === "front", mm: Number(mm) };
   });
+
+// ---- where a spot in the lens's own picture is in the picture that programs see, both 0 to 1
+export interface Turned { rotate: number; mirror: boolean; fill: boolean }
+export type Spot = { x: number; y: number };
+const inside = (s: Spot) => (s.x >= 0 && s.x <= 1 && s.y >= 0 && s.y <= 1 ? s : null);
+/** `shape` is width / height of the picture. Null beside the picture. */
+export function toLens({ x, y }: Spot, t: Turned, shape: number): Spot | null {
+  const down = t.rotate === 180, part = 1 / shape ** 2;
+  if (t.rotate % 180 === 0) return inside({ x: down !== t.mirror ? 1 - x : x, y: down ? 1 - y : y });
+  const clockwise = t.rotate === 90;
+  const across = t.fill ? x : (x - 0.5) / part + 0.5, along = t.fill ? (y - 0.5) * part + 0.5 : y;
+  return inside({ x: clockwise ? along : 1 - along, y: clockwise !== t.mirror ? 1 - across : across });
+}
+/** The other way round. Null if the spot was cut off. */
+export function fromLens({ x, y }: Spot, t: Turned, shape: number): Spot | null {
+  if (t.rotate % 180 === 0) return toLens({ x, y }, t, shape);
+  const part = 1 / shape ** 2, clockwise = t.rotate === 90;
+  const along = clockwise ? x : 1 - x, across = clockwise !== t.mirror ? 1 - y : y;
+  return inside({ x: t.fill ? across : (across - 0.5) * part + 0.5, y: t.fill ? (along - 0.5) / part + 0.5 : along });
+}

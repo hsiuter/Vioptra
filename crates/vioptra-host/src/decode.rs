@@ -1,11 +1,40 @@
-//! H.264 to NV12 with the decoder built into Windows, on the GPU when possible.
+//! H.264 or HEVC to NV12 with Windows' own decoders, on the GPU when possible.
 use std::mem::ManuallyDrop;
 use windows::core::{Error, Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Codec {
+    #[default]
+    H264,
+    /// Needs less data for the same picture, but Windows only has it with an extension from its store.
+    Hevc,
+}
+
+impl Codec {
+    /// Whether this computer can decode it.
+    pub fn works(self) -> bool {
+        Decoder::new(self, true).is_ok()
+    }
+
+    unsafe fn decoder(self) -> Result<IMFTransform> {
+        if self == Codec::H264 {
+            return CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER);
+        }
+        let from = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_HEVC };
+        let (mut list, mut n) = (std::ptr::null_mut::<Option<IMFActivate>>(), 0);
+        MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER, Some(&from), None, &mut list, &mut n)?;
+        // Taking each one out releases it.
+        let all: Vec<_> = (0..n as usize).filter_map(|i| (*list.add(i)).take()).collect();
+        CoTaskMemFree(Some(list.cast_const().cast()));
+        all.first().ok_or(Error::from(MF_E_TOPO_CODEC_NOT_FOUND))?.ActivateObject()
+    }
+}
 
 pub struct Decoder {
     mft: IMFTransform,
@@ -30,9 +59,9 @@ fn gpu_manager() -> Result<IMFDXGIDeviceManager> {
 }
 
 impl Decoder {
-    pub fn new(gpu: bool) -> Result<Self> {
+    pub fn new(codec: Codec, gpu: bool) -> Result<Self> {
         unsafe {
-            let mft: IMFTransform = CoCreateInstance(&CLSID_MSH264DecoderMFT, None, CLSCTX_INPROC_SERVER)?;
+            let mft: IMFTransform = codec.decoder()?;
             // Without this it holds several frames back before releasing the first.
             mft.GetAttributes()?.SetUINT32(&MF_LOW_LATENCY, 1)?;
             let gpu = gpu.then(gpu_manager).and_then(|m| {
@@ -42,7 +71,10 @@ impl Decoder {
             });
             let t = MFCreateMediaType()?;
             t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            t.SetGUID(&MF_MT_SUBTYPE, if codec == Codec::Hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 })?;
+            if codec == Codec::Hevc {
+                t.SetUINT64(&MF_MT_FRAME_SIZE, 1920 << 32 | 1080)?; // it insists on one; the stream corrects it
+            }
             mft.SetInputType(0, &t, 0)?;
             let mut d = Self { mft, _gpu: gpu, own_samples: None, size: (0, 0), clock: 0 };
             d.choose_output()?;
@@ -66,7 +98,7 @@ impl Decoder {
                 self.mft.SetOutputType(0, &t, 0)?;
                 let s = t.GetUINT64(&MF_MT_FRAME_SIZE)?;
                 self.size = ((s >> 32) as u32, s as u32);
-                // H.264 pads 1080 lines to 1088; the aperture is the real picture.
+                // Both pad 1080 lines to 1088; the aperture is the real picture.
                 let mut a = MFVideoArea::default();
                 let raw = std::slice::from_raw_parts_mut((&raw mut a).cast::<u8>(), size_of::<MFVideoArea>());
                 if t.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, raw, None).is_ok() && a.Area.cx > 0 && a.Area.cy > 0 {
