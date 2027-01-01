@@ -55,8 +55,14 @@ Nothing gets installed as an app on the phone.
 
 ### Updates
 
-Vioptra tells you when there is a new version, and installs it when you click **Update**. Version 0.1.0 cannot
-do this yet: download the new installer once and run it over the old version. Your settings and pairing stay.
+**Computer.** Vioptra tells you when there is a new version, and installs it when you click **Update**. Version
+0.1.0 cannot do this yet: download the new installer once and run it over the old version. Your settings and
+pairing stay.
+
+**Phone app** (only for Wi-Fi). Update the computer first. Vioptra there then tells you if the phone app is
+older: connect the phone by USB, with USB debugging on, and click **Install on phone**. Without a cable, download the `_android.apk`
+file on the phone again and open it. From version 0.3.0 on, **Settings** in the phone app shows both versions and can check for a
+new one.
 
 ## Compared with DroidCam
 
@@ -83,6 +89,7 @@ DroidCam also offers 4K with Pro through its OBS plugin.</sub>
 - There is no sound. Use the computer's microphone or a headset.
 - Phones decide what they allow. The Galaxy S23+ does 60 fps only with automatic exposure, focus and white balance.
 - A picture turned by 90° or 270° has black bars at the sides, because programs expect a wide camera.
+- If the phone cannot do the chosen resolution or frame rate, Vioptra uses the next lower one and tells you.
 - 4K needs an app that asks for it, or **Resolution** set to 4K. Most video calls send much less.
 
 ## If something does not work
@@ -94,6 +101,10 @@ DroidCam also offers 4K with Pro through its OBS plugin.</sub>
 | “Vioptra” is not in an app's camera list | Restart that app. |
 | Another app is using the camera | Close the camera app on the phone. |
 
+Still stuck? Open the settings, choose **Copy diagnostics** and paste the text into a
+[problem report](https://github.com/hsiuter/Vioptra/issues/new/choose). It leaves out pictures, the phone's serial
+number, network addresses and profile names, and you can read it first.
+
 ## Privacy
 
 Video goes straight from the phone to your computer and never through a server. Over Wi-Fi it is
@@ -102,6 +113,7 @@ encrypted, and only a phone and computer you have paired can connect.
 
 To look for new versions, Vioptra contacts GitHub when it starts and once a day. As with any website, GitHub
 sees your IP address. You can turn this off in the settings under **Check automatically**.
+The phone app contacts GitHub only when you tap **Check for a new version**.
 
 ## Contributing
 
