@@ -5,8 +5,9 @@ use crate::wifi::{self, Key};
 use std::io::{BufRead, BufReader, Error, Read, Result, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 const REMOTE: &str = "/data/local/tmp/vioptra-server.jar";
@@ -34,11 +35,26 @@ impl Tools {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))
             .find(|d| d.join("adb.exe").exists())
             .ok_or(Error::other("adb not found"))?;
-        let jar = std::env::temp_dir().join(format!("vioptra-server-{}.jar", std::process::id()));
-        std::fs::write(&jar, SERVER)?;
+        let tools = Self::new(dir);
         // The daemon would inherit our pipes and keep them open, so start it without any.
-        command(dir.join("adb.exe")).arg("start-server").stdout(Stdio::null()).stderr(Stdio::null()).status()?;
-        Ok(Self { dir, jar })
+        command(tools.dir.join("adb.exe")).arg("start-server").stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        Ok(tools)
+    }
+
+    /// Each has its own file, as it deletes that when it is done.
+    fn new(dir: PathBuf) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("vioptra-server-{}-{}.jar", std::process::id(), NEXT.fetch_add(1, Relaxed));
+        Self { dir, jar: std::env::temp_dir().join(name) }
+    }
+
+    /// The program for the phone, as a file. Written again if something cleaned it away, since
+    /// Vioptra may run for weeks.
+    fn server(&self) -> Result<&Path> {
+        if !std::fs::metadata(&self.jar).is_ok_and(|m| m.len() == SERVER.len() as u64) {
+            std::fs::write(&self.jar, SERVER)?;
+        }
+        Ok(&self.jar)
     }
 
     fn adb(&self, serial: &str) -> Command {
@@ -209,7 +225,7 @@ impl<'a> Phone<'a> {
 
 impl<'a> Stream<'a> {
     fn usb(tools: &'a Tools, serial: &str, cfg: &Config, settings: &str) -> Result<Self> {
-        tools.adb_run(serial, &["push", &tools.jar.to_string_lossy(), REMOTE])?;
+        tools.adb_run(serial, &["push", &tools.server()?.to_string_lossy(), REMOTE])?;
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let scid = (nanos ^ std::process::id() << 12) & 0x7FFF_FFFF;
         let port = tools.adb_run(serial, &["forward", "tcp:0", &format!("localabstract:vioptra_{scid:08x}")])?;
@@ -309,6 +325,19 @@ mod tests {
         for e in ["another app is using the camera", "camera error 4", "camera setup: java.lang.IllegalStateException: closed", "the phone stopped answering"] {
             assert!(!is_format_problem(e), "{e}");
         }
+    }
+
+    #[test]
+    fn the_server_file_survives_other_users_and_cleaning() {
+        let (a, b) = (Tools::new(PathBuf::new()), Tools::new(PathBuf::new()));
+        let file = a.server().unwrap().to_path_buf();
+        b.server().unwrap();
+        drop(b);
+        assert!(file.exists());
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(std::fs::read(a.server().unwrap()).unwrap(), SERVER);
+        drop(a);
+        assert!(!file.exists());
     }
 
     #[test]
