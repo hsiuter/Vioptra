@@ -45,7 +45,9 @@ import javax.net.ssl.SSLSocket;
  * id, the TCP port and the model. It then connects with TLS 1.3. The certificate alone proves nothing,
  * so both sides show that they know the pairing secret:
  *   PC to phone: 32 random bytes; phone to PC: 32 random bytes and its proof; PC to phone: its proof.
- * After that comes one line of settings and the session described in Session.
+ * After that comes one line of settings and the session described in Session, or the offer of a newer
+ * app described in Update. The computer first asks for the version of this app with "VIOV" and the
+ * pairing id, answered by "VIOW", the id and the version; apps before 0.3.0 stay silent.
  */
 public final class LinkService extends Service {
     static final int PORT = 48129;
@@ -165,8 +167,16 @@ public final class LinkService extends Service {
         while (!finder.isClosed()) {
             try {
                 DatagramPacket p = new DatagramPacket(buf, buf.length);
+                p.setLength(buf.length);
                 finder.receive(p);
-                ByteBuffer q = ByteBuffer.allocate(12).put("VIOQ".getBytes(StandardCharsets.US_ASCII)).put(pairing.id());
+                byte[] id = pairing.id();
+                if (Arrays.equals(ByteBuffer.allocate(12).put("VIOV".getBytes(StandardCharsets.US_ASCII)).put(id).array(), Arrays.copyOf(buf, p.getLength()))) {
+                    byte[] version = Update.version(this).getBytes(StandardCharsets.US_ASCII);
+                    byte[] w = ByteBuffer.allocate(12 + version.length).put("VIOW".getBytes(StandardCharsets.US_ASCII)).put(id).put(version).array();
+                    finder.send(new DatagramPacket(w, w.length, p.getSocketAddress()));
+                    continue;
+                }
+                ByteBuffer q = ByteBuffer.allocate(12).put("VIOQ".getBytes(StandardCharsets.US_ASCII)).put(id);
                 if (Arrays.equals(q.array(), Arrays.copyOf(buf, p.getLength()))) {
                     byte[] model = Build.MODEL.getBytes(StandardCharsets.UTF_8);
                     ByteBuffer a = ByteBuffer.allocate(14 + model.length).put(q.array()).putShort((short) PORT).put(model);
@@ -236,6 +246,11 @@ public final class LinkService extends Service {
                     return; // only checked the pairing
                 }
                 wanted = Session.parse(line);
+                if (wanted.containsKey("pc")) {
+                    // Nothing is lost in the reader's buffer: the file is only sent after our answer.
+                    Update.receive(this, wanted, d, s.getOutputStream());
+                    return;
+                }
             } finally {
                 strangers.release();
             }

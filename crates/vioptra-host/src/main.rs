@@ -159,6 +159,9 @@ fn phone(args: &[String]) -> AnyResult<()> {
                 }
                 std::thread::sleep(Duration::from_millis(1100)); // until the sensor reports the change
             }
+            if !typed.state().app.is_empty() {
+                println!("phone app: {}", typed.state().app);
+            }
             match typed.state().status.as_str() {
                 "" => println!("the phone's camera is off; settings are kept for when it opens"),
                 s => println!("{}", settings::describe(s)),

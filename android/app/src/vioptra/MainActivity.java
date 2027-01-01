@@ -2,6 +2,7 @@ package vioptra;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -11,6 +12,7 @@ import android.graphics.drawable.RippleDrawable;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,18 +26,26 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+
+import java.io.IOException;
 
 /** One screen: what state the phone is in, and the one thing to do about it. */
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private LinearLayout page, scan;
-    private TextView title, help, scanHelp;
-    private Button main, second;
+    private LinearLayout page, scan, settings;
+    private TextView title, help, scanHelp, versions, news;
+    private Button main, second, third, check, update;
     private TextureView view;
     private Scanner scanner;
     private Pairing pairing;
     private boolean asked;
     private int shown;
+    private OnBackInvokedCallback back;
+    /** What GitHub said when asked: a version, "" if it could not be reached, or null. */
+    private String latest;
+    private boolean checking;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -48,7 +58,31 @@ public final class MainActivity extends Activity {
         page.addView(title);
         page.addView(help, margin(12, 32));
         page.addView(main, margin(0, 12));
+        third = button(R.color.back, R.color.dim);
+        third.setOnClickListener(v -> openSettings());
         page.addView(second, margin(0, 0));
+        page.addView(third, margin(12, 0));
+
+        settings = column();
+        TextView name = text(30, R.color.text);
+        name.setText(R.string.settings);
+        versions = text(17, R.color.text);
+        news = text(17, R.color.dim);
+        check = button(R.color.raised, R.color.text);
+        check.setText(R.string.check);
+        check.setOnClickListener(v -> check());
+        update = button(R.color.accent, R.color.back);
+        update.setOnClickListener(v -> confirmUpdate());
+        Button done = button(R.color.back, R.color.dim);
+        done.setText(R.string.back);
+        done.setOnClickListener(v -> closeSettings());
+        settings.addView(name);
+        settings.addView(versions, margin(20, 0));
+        settings.addView(news, margin(20, 28));
+        settings.addView(update, margin(0, 12));
+        settings.addView(check, margin(0, 12));
+        settings.addView(done, margin(0, 0));
+        settings.setVisibility(View.GONE);
 
         scan = column();
         scanHelp = text(17, R.color.text);
@@ -66,6 +100,7 @@ public final class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.addView(page);
         root.addView(scan);
+        root.addView(settings);
         root.setOnApplyWindowInsetsListener((v, i) -> {
             android.graphics.Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             v.setPadding(s.left, s.top, s.right, s.bottom);
@@ -157,6 +192,12 @@ public final class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
         handler.postDelayed(this::refresh, 500);
         LinkService s = LinkService.running;
+        String offered = Update.offered(this);
+        third.setText(offered == null ? getString(R.string.settings) : getString(R.string.new_version, offered));
+        third.setTextColor(getColor(offered == null ? R.color.dim : R.color.accent));
+        if (settings.getVisibility() == View.VISIBLE) {
+            fillSettings(offered);
+        }
         second.setVisibility(View.GONE);
         if (!allowed()) {
             say(R.string.need_camera, getString(R.string.need_camera_help), R.string.allow, () -> {
@@ -194,6 +235,107 @@ public final class MainActivity extends Activity {
             run.run();
             refresh();
         });
+    }
+
+    private void openSettings() {
+        latest = null;
+        page.setVisibility(View.GONE);
+        settings.setVisibility(View.VISIBLE);
+        if (Build.VERSION.SDK_INT >= 33 && back == null) {
+            back = this::closeSettings;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
+        }
+        refresh();
+    }
+
+    private void closeSettings() {
+        settings.setVisibility(View.GONE);
+        page.setVisibility(View.VISIBLE);
+        if (Build.VERSION.SDK_INT >= 33 && back != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(back);
+            back = null;
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation") // Android 12 has no other way
+    public void onBackPressed() {
+        if (settings.getVisibility() == View.VISIBLE) {
+            closeSettings();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private void fillSettings(String offered) {
+        String own = Update.version(this), pc = Update.computer(this);
+        String pcText = pc == null ? getString(R.string.pc_unknown) : pc;
+        versions.setText(getString(R.string.versions, own, pcText));
+        check.setEnabled(!checking);
+        update.setVisibility(offered == null ? View.GONE : View.VISIBLE);
+        if (offered != null) {
+            update.setText(getString(R.string.update_to, offered));
+        }
+        boolean found = Update.valid(latest) && Update.newer(latest, own);
+        String say;
+        if (Update.problem != null) {
+            say = getString(R.string.update_failed, Update.problem);
+        } else if (checking) {
+            say = getString(R.string.checking);
+        } else if (found && (offered == null || Update.newer(latest, offered))) {
+            say = pc != null && !Update.newer(latest, pc) ? getString(R.string.pc_connect, pc) : getString(R.string.pc_first, latest, pcText);
+        } else if (offered != null) {
+            say = getString(R.string.update_ready, offered);
+        } else if (pc != null && Update.newer(own, pc)) {
+            say = getString(R.string.pc_old, own);
+        } else if (latest != null) {
+            say = getString(latest.isEmpty() ? R.string.check_failed : R.string.newest);
+        } else {
+            say = getString(R.string.check_help);
+        }
+        news.setText(say);
+    }
+
+    private void check() {
+        checking = true;
+        Update.problem = null;
+        refresh();
+        new Thread(() -> {
+            String v;
+            try {
+                v = Update.latest();
+            } catch (IOException | RuntimeException e) {
+                v = "";
+            }
+            String got = v;
+            runOnUiThread(() -> {
+                checking = false;
+                latest = got;
+            });
+        }, "check").start();
+    }
+
+    /** The two programs have to fit together, so ask to look at the computer first. */
+    private void confirmUpdate() {
+        String offered = Update.offered(this), pc = Update.computer(this);
+        if (offered == null) {
+            return;
+        }
+        LinkService s = LinkService.running;
+        String more = getString(R.string.confirm_help, offered, pc == null ? getString(R.string.pc_unknown) : pc)
+                + (s != null && s.live ? "\n\n" + getString(R.string.interrupts) : "");
+        new AlertDialog.Builder(this).setTitle(R.string.confirm).setMessage(more).setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.confirmed, (d, w) -> installUpdate()).show();
+    }
+
+    private void installUpdate() {
+        if (getPackageManager().canRequestPackageInstalls()) {
+            Update.install(this);
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(R.string.need_install).setMessage(R.string.need_install_help).setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.open_settings, (d, w) -> startActivity(
+                        new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.fromParts("package", getPackageName(), null)))).show();
     }
 
     private void startScan() {
@@ -245,6 +387,7 @@ public final class MainActivity extends Activity {
             return;
         }
         p.save(this);
+        Update.forgetComputer(this);
         pairing = p;
         stopScan();
         turnOn();
@@ -257,6 +400,8 @@ public final class MainActivity extends Activity {
             scanner = null;
         }
         scan.setVisibility(View.GONE);
-        page.setVisibility(View.VISIBLE);
+        if (settings.getVisibility() != View.VISIBLE) {
+            page.setVisibility(View.VISIBLE);
+        }
     }
 }

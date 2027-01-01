@@ -186,6 +186,7 @@ fn report(app: AppHandle, v: State<Vioptra>) -> String {
         format!("Windows: {}", setup::windows_version()),
         format!("Virtual camera installed: {}", if setup::installed().is_some() { "yes" } else { "no" }),
         format!("Phone: {} by {way}, {:?}, paired: {}", or_none(&s.phone), s.phase, if s.paired { "yes" } else { "no" }),
+        format!("Phone app: {}", or_none(&s.app)),
         format!("Chosen: connection {:?}, lens {}, {} at {} fps, {} Mb/s (0 = auto), turned {}, mirrored {}", c.way, c.camera, c.size, c.fps, c.mbps, c.rotate, c.mirror),
         format!("Controls: {}", or_none(&controls.join(" "))),
         format!("Picture: {}x{}, {:.1} fps, {:.1} Mb/s, used by a program: {}, slow Wi-Fi: {}", s.width, s.height, s.fps, s.mbps, s.in_use, s.slow),

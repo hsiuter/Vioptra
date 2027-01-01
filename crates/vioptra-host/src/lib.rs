@@ -1,4 +1,5 @@
 //! Everything behind the `vioptra` command and the Vioptra window.
+mod courier;
 pub mod decode;
 mod flow;
 pub mod journal;
@@ -16,6 +17,8 @@ use windows::core::HSTRING;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::*;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 

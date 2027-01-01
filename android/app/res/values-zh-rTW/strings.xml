@@ -20,4 +20,27 @@
     <string name="stop">關閉</string>
     <string name="computer">你的電腦</string>
     <string name="channel">連線狀態</string>
+    <string name="settings">設定</string>
+    <string name="back">返回</string>
+    <string name="versions">手機版本：%1$s\n電腦版本：%2$s</string>
+    <string name="pc_unknown">尚未連線</string>
+    <string name="check">檢查新版本</string>
+    <string name="check_help">新版本由電腦提供。按下檢查時，會向 GitHub 查詢最新的版本號碼。</string>
+    <string name="checking">檢查中…</string>
+    <string name="check_failed">無法檢查，請確認手機可以上網。</string>
+    <string name="newest">已是最新版本。</string>
+    <string name="new_version">有新版本 %1$s</string>
+    <string name="pc_first">有新版本 %1$s。請先確認電腦版本（目前：%2$s），把電腦上的 Vioptra 更新到 %1$s，手機就會從電腦取得新版。</string>
+    <string name="pc_connect">有新版本，電腦上已經是 %1$s。請在電腦開啟 Vioptra，並和手機使用同一個 Wi-Fi，手機就會從電腦取得新版。</string>
+    <string name="pc_old">電腦上的 Vioptra 版本較舊，請更新到 %1$s。</string>
+    <string name="update_ready">新版本 %1$s 已準備好。更新前請先確認電腦版本。</string>
+    <string name="update_to">更新到 %1$s</string>
+    <string name="update_failed">更新沒有完成：%1$s</string>
+    <string name="confirm">請先確認電腦版本</string>
+    <string name="confirm_help">手機會更新到 %1$s，電腦上次連線時是 %2$s。\n\n請在電腦開啟 Vioptra 的「設定」，確認版本相同。版本不同可能無法一起使用。</string>
+    <string name="confirmed">已確認，開始更新</string>
+    <string name="interrupts">鏡頭正在使用中，更新會中斷畫面。</string>
+    <string name="need_install">允許安裝更新</string>
+    <string name="need_install_help">Android 會詢問一次是否允許 Vioptra 安裝應用程式。請在下一個畫面允許，再回來按「更新」。</string>
+    <string name="open_settings">繼續</string>
 </resources>

@@ -21,4 +21,27 @@
     <string name="stop">Turn off</string>
     <string name="computer">your computer</string>
     <string name="channel">Connection</string>
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="versions">This app: %1$s\nComputer: %2$s</string>
+    <string name="pc_unknown">not connected yet</string>
+    <string name="check">Check for a new version</string>
+    <string name="check_help">New versions come from your computer. Checking asks GitHub which version is the newest.</string>
+    <string name="checking">Checking…</string>
+    <string name="check_failed">Could not check. Is this phone online?</string>
+    <string name="newest">This is the newest version.</string>
+    <string name="new_version">New version %1$s</string>
+    <string name="pc_first">Version %1$s is out. Check your computer first (now: %2$s): update Vioptra there to %1$s, and this phone gets its update from it.</string>
+    <string name="pc_connect">A new version is out and your computer already has %1$s. Open Vioptra there on the same Wi-Fi, and this phone gets its update from it.</string>
+    <string name="pc_old">Vioptra on your computer is older. Update it to %1$s.</string>
+    <string name="update_ready">Version %1$s is ready. Check the version on your computer before you update.</string>
+    <string name="update_to">Update to %1$s</string>
+    <string name="update_failed">The update did not finish: %1$s</string>
+    <string name="confirm">Check your computer first</string>
+    <string name="confirm_help">This phone will change to %1$s. The computer last had %2$s.\n\nOpen the settings in Vioptra on your computer and make sure that it has the same version. Different versions may not work together.</string>
+    <string name="confirmed">Checked, update</string>
+    <string name="interrupts">The camera is in use and will be interrupted.</string>
+    <string name="need_install">Allow updates</string>
+    <string name="need_install_help">Android asks once whether Vioptra may install apps. Allow it on the next screen, come back and tap “Update” again.</string>
+    <string name="open_settings">Continue</string>
 </resources>

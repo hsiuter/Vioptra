@@ -17,7 +17,7 @@ export interface Update {
 }
 export interface Mode { width: number; height: number; fps: number }
 export interface State {
-  phase: Phase; error: string; phone: string; in_use: boolean; wifi: boolean; paired: boolean;
+  phase: Phase; error: string; phone: string; in_use: boolean; wifi: boolean; app: string; paired: boolean;
   width: number; height: number; fps: number; mbps: number; slow: boolean; lowered: [Mode, Mode] | null; info: string; status: string; installed: boolean;
   version: string; update: Update;
 }
@@ -60,7 +60,7 @@ function fake(): Backend {
   const q = new URLSearchParams(location.search);
   const phase = (q.get("phase") ?? "live") as Phase;
   const live = phase === "live";
-  let update: Update = { step: (q.get("update") ?? "none") as Update["step"], version: q.has("update") ? "0.3.0" : "", percent: 0 };
+  let update: Update = { step: (q.get("update") ?? "none") as Update["step"], version: q.has("update") ? "0.4.0" : "", percent: 0 };
   const en = q.get("lang") === "en";
   const fast = q.has("fast");
   let paired = q.has("wifi") || q.has("paired");
@@ -73,9 +73,9 @@ function fake(): Backend {
   const ranges = fast ? "" : "iso=50..3200 shutter_ns=49856..33333333 focus=0..10.0 wb=2000..10000 ";
   return {
     state: async () => ({
-      phase, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), paired: paired,
+      phase, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), app: q.get("app") ?? "", paired: paired,
       width: 1920, height: 1080, fps: live ? 29.97 : 0, mbps: q.has("slow") ? 5.8 : 24.6, slow: q.has("slow"),
-      lowered: q.has("lowered") ? [{ width: 3840, height: 2160, fps: 30 }, { width: 1920, height: 1080, fps: 30 }] : null, installed: !q.has("setup"), version: "0.2.0", update,
+      lowered: q.has("lowered") ? [{ width: 3840, height: 2160, fps: 30 }, { width: 1920, height: 1080, fps: 30 }] : null, installed: !q.has("setup"), version: "0.3.0", update,
       info: live ? `sensor_fps=30 ${ranges}ev=-2.0..2.0 zoom=0.6..10.0 lenses=0/back/23,1/front/25,2/back/13,3/front/30 torch=1` : "",
       status: live ? `iso=${used("iso", "1131")} shutter_ns=${used("shutter", "16666666")} frame_ns=33333333 focus=${used("focus", "4.76")} gains=1.43/2.17 zoom=1.0 ae=1 af=3 awb=1` : "",
     }),
@@ -92,9 +92,9 @@ function fake(): Backend {
       return b;
     },
     install: async () => {},
-    report: async () => "Vioptra 0.2.0\nWindows: 25H2, build 26200\nPhone: SM-S9160 by USB, Live, paired: no\n\nEvents (seconds since the start; now 12):\n     0.4  phone ready\n     1.0  opening camera 0 at 1920x1080, 30 fps\n",
+    report: async () => "Vioptra 0.3.0\nWindows: 25H2, build 26200\nPhone: SM-S9160 by USB, Live, paired: no\n\nEvents (seconds since the start; now 12):\n     0.4  phone ready\n     1.0  opening camera 0 at 1920x1080, 30 fps\n",
     setTray: async () => {},
-    checkUpdate: async () => { update = { ...update, step: "checking" }; setTimeout(() => { update = { ...update, step: "available", version: "0.3.0" }; }, 700); },
+    checkUpdate: async () => { update = { ...update, step: "checking" }; setTimeout(() => { update = { ...update, step: "available", version: "0.4.0" }; }, 700); },
     installUpdate: async () => { update = { ...update, step: "downloading", percent: 42 }; },
     installApp: async () => {},
     pairStart: async () => ({ size: 21, path: "M0 0h7v7h-7zM14 0h7v7h-7zM0 14h7v7h-7zM9 9h4v4h-4z" }),

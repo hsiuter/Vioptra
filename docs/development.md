@@ -37,7 +37,7 @@ The first build creates `.keys/`, which signs the phone app. Keep it: phones ref
 with another key.
 
 `pnpm dev` in `app/` shows the interface in a browser with made-up data. Add `?manual`, `?fast`,
-`?slow`, `?lowered`, `?wifi`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
+`?slow`, `?lowered`, `?wifi`, `?wifi&app=old`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
 The texts of both languages are in `app/src/text.ts`.
 
 ## Releasing
@@ -67,6 +67,13 @@ anything else that identifies someone to `journal::hide`.
 **Security.** The pairing code holds a random 256-bit secret that never crosses the network. Video
 travels over TLS 1.3, and each side proves that it knows the secret, bound to the certificate in use,
 before any picture or setting is sent. Windows keeps the secret encrypted for the current user.
+
+**Updating the phone app.** The PC program contains the phone app of its own version. When it finds the
+phone, it asks for the app's version and connects to tell its own; an older app then takes the new one over
+the encrypted link (`crates/vioptra-host/src/courier.rs`, `android/app/src/vioptra/Update.java`). The owner
+starts the installation on the phone, and Android refuses anything not signed with `.keys/app.p12` or without
+a higher version code. The phone asks GitHub only for the newest version number, when **Check for a new
+version** is pressed. Apps before 0.3.0 have to be replaced by hand once.
 
 **Bitrate.** When pictures start to queue on the network, the PC asks the phone for a lower bitrate and
 raises it again once they arrive on time (`crates/vioptra-host/src/flow.rs`). The chosen bitrate is the

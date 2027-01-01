@@ -1,5 +1,6 @@
 //! Phone to virtual camera: opens the phone's lens only while an app uses the camera or someone
 //! watches the preview, and reconnects by itself. `Control` is how a terminal or window steers it.
+use crate::courier::Courier;
 use crate::decode::{small_rgba, Decoder, Picture};
 use crate::flow::Flow;
 use crate::orient::{Turn, Turner};
@@ -259,6 +260,8 @@ pub struct State {
     pub phone: String,
     /// The phone was found over Wi-Fi rather than on a cable.
     pub wifi: bool,
+    /// The version of the phone app, "old" before 0.3.0, or empty while unknown.
+    pub app: String,
     /// There is a pairing, so Wi-Fi can be used.
     pub paired: bool,
     /// An app is reading the camera.
@@ -295,6 +298,7 @@ pub struct Control {
     pending: Mutex<Vec<String>>,
     state: Mutex<State>,
     preview: Mutex<Preview>,
+    courier: Mutex<Courier>,
     watched: AtomicU64,
     stop: AtomicBool,
     log: Box<dyn Fn(&str) + Send + Sync>,
@@ -308,7 +312,7 @@ impl Control {
     pub fn new(options: Options, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self {
             options: Mutex::new(options), key: Default::default(), kept: Default::default(), pending: Default::default(), state: Default::default(),
-            preview: Default::default(), watched: AtomicU64::new(0), stop: AtomicBool::new(false),
+            preview: Default::default(), courier: Default::default(), watched: AtomicU64::new(0), stop: AtomicBool::new(false),
             log: Box::new(move |s| {
                 journal::note(s);
                 log(s)
@@ -323,7 +327,7 @@ impl Control {
         self.stop.load(Relaxed)
     }
     pub fn state(&self) -> State {
-        lock(&self.state).clone()
+        State { app: lock(&self.courier).app(), ..lock(&self.state).clone() }
     }
     pub fn set_options(&self, o: Options) {
         *lock(&self.options) = o;
@@ -485,6 +489,7 @@ fn find_phone<'a>(tools: &'a Tools, finder: &mut Finder, c: &Control) -> Option<
     s.phase = phase;
     s.wifi = air.is_some();
     if let Some((f, key)) = air {
+        lock(&c.courier).visit(f.addr, &key);
         s.phone = f.model;
         return Some(Phone::Wifi(f.addr, key));
     }

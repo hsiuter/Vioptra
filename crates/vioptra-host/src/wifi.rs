@@ -160,6 +160,25 @@ impl Finder {
     }
 }
 
+fn version_answer(buf: &[u8], id: &[u8; 8]) -> Option<String> {
+    let v = std::str::from_utf8(buf.strip_prefix(b"VIOW")?.strip_prefix(id)?).ok()?;
+    let good = v.len() <= 20 && v.split('.').count() == 3 && v.split('.').all(|n| n.parse::<u16>().is_ok());
+    good.then(|| v.into())
+}
+
+/// The version of the phone app, or None if it stays silent as it did before 0.3.0.
+pub fn app_version(addr: SocketAddr, key: &Key) -> Option<String> {
+    let (id, mut buf) = (key.id(), [0; 64]);
+    let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    s.connect((addr.ip(), PORT)).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
+    (0..8).find_map(|_| {
+        s.send(&[&b"VIOV"[..], &id].concat()).ok()?;
+        let n = s.recv(&mut buf).ok()?;
+        version_answer(&buf[..n], &id)
+    })
+}
+
 /// Accepts any certificate, because the proofs in `connect` are bound to it; the phone must still
 /// show that it owns the certificate.
 #[derive(Debug)]
@@ -299,6 +318,14 @@ mod tests {
         assert_eq!(answer(&ok, &id, from), Some(Found { addr: "192.0.2.5:48129".parse().unwrap(), model: "SM-1".into() }));
         assert_eq!(answer(&ok, &[4; 8], from), None);
         assert_eq!(answer(&ok[..13], &id, from), None);
+    }
+
+    #[test]
+    fn versions_are_parsed() {
+        let say = |v: &str| version_answer(&[&b"VIOW"[..], &[3; 8], v.as_bytes()].concat(), &[3; 8]);
+        assert_eq!(say("0.3.0").as_deref(), Some("0.3.0"));
+        assert!(["", "0.3", "0.3.0 x", "0.3.x", "1.2.3.4"].iter().all(|v| say(v).is_none()));
+        assert_eq!(version_answer(b"VIOWxxxxxxxx0.3.0", &[3; 8]), None);
     }
 
     #[test]
