@@ -5,8 +5,8 @@ use crate::decode::{small_rgba, Decoder, Picture};
 use crate::flow::Flow;
 use crate::orient::{Turn, Turner};
 use crate::journal;
-use crate::phone::{is_format_problem, Config, Packet, Phone, Tools};
-use crate::wifi::{Finder, Key};
+use crate::phone::{is_format_problem, Config, Device, Packet, Phone, Tools};
+use crate::wifi::{self, same_model, Finder, Key, Paired};
 use crate::{settings, AnyResult};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -33,6 +33,8 @@ pub enum Way {
 #[derive(Clone, PartialEq, Debug)]
 pub struct Options {
     pub way: Way,
+    /// The model to use when there are several; empty for the first that is there.
+    pub phone: String,
     pub camera: String,
     pub size: Option<(u32, u32)>,
     pub fps: u32,
@@ -43,7 +45,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { way: Way::Auto, camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true, turn: Turn::default() }
+        Self { way: Way::Auto, phone: String::new(), camera: "0".into(), size: None, fps: 30, mbps: None, gpu: true, turn: Turn::default() }
     }
 }
 
@@ -262,8 +264,10 @@ pub struct State {
     pub wifi: bool,
     /// The version of the phone app, "old" before 0.3.0, or empty while unknown.
     pub app: String,
-    /// There is a pairing, so Wi-Fi can be used.
-    pub paired: bool,
+    /// The models that Wi-Fi can be used with; empty text for one not found since 0.4.0.
+    pub paired: Vec<String>,
+    /// Every phone there is to choose from: on a cable or paired.
+    pub phones: Vec<String>,
     /// An app is reading the camera.
     pub in_use: bool,
     pub width: u32,
@@ -293,7 +297,7 @@ const PREVIEW_EVERY: Duration = Duration::from_millis(50);
 
 pub struct Control {
     options: Mutex<Options>,
-    key: Mutex<Option<Key>>,
+    paired: Mutex<Vec<Paired>>,
     kept: Mutex<Kept>,
     pending: Mutex<Vec<String>>,
     state: Mutex<State>,
@@ -311,13 +315,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Control {
     pub fn new(options: Options, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self {
-            options: Mutex::new(options), key: Default::default(), kept: Default::default(), pending: Default::default(), state: Default::default(),
+            options: Mutex::new(options), paired: Default::default(), kept: Default::default(), pending: Default::default(), state: Default::default(),
             preview: Default::default(), courier: Default::default(), watched: AtomicU64::new(0), stop: AtomicBool::new(false),
             log: Box::new(move |s| {
                 journal::note(s);
                 log(s)
             }),
         }
+    }
+
+    /// The phone app was just installed from here, so it is as new as this program.
+    pub fn app_installed(&self) {
+        lock(&self.courier).installed();
     }
 
     pub fn stop(&self) {
@@ -333,10 +342,19 @@ impl Control {
         *lock(&self.options) = o;
     }
 
-    /// The pairing to use over Wi-Fi.
-    pub fn set_key(&self, k: Option<Key>) {
-        self.update(|s| s.paired = k.is_some());
-        *lock(&self.key) = k;
+    /// The phones to look for over Wi-Fi.
+    pub fn set_paired(&self, list: Vec<Paired>) {
+        self.update(|s| s.paired = list.iter().map(|p| p.name.clone()).collect());
+        *lock(&self.paired) = list;
+    }
+
+    /// Changes the pairings, also on disk.
+    pub fn edit_paired(&self, f: impl FnOnce(&mut Vec<Paired>)) -> AnyResult<()> {
+        let mut list = lock(&self.paired).clone();
+        f(&mut list);
+        wifi::save(&list)?;
+        self.set_paired(list);
+        Ok(())
     }
 
     /// Applies `key=value` settings now, or when the camera next opens.
@@ -376,6 +394,7 @@ struct Live<'a> {
     measured: u32,
     /// The pairing in use, on Wi-Fi.
     key: Option<Key>,
+    phone: String,
     p: &'a mut Producer,
     used: Instant,
     drawn: Option<Instant>,
@@ -399,8 +418,10 @@ impl Session for Live<'_> {
             Way::Usb => self.key.is_none(),
             Way::Wifi => self.key.is_some(),
         };
-        let paired = self.key.is_none() || *lock(&self.c.key) == self.key;
-        way && paired && !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.wanted
+        let paired = self.key.as_ref().is_none_or(|k| lock(&self.c.paired).iter().any(|p| p.key == *k));
+        let chosen = lock(&self.c.options).phone.clone();
+        let chosen = chosen.is_empty() || same_model(&chosen, &self.phone);
+        way && paired && chosen && !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.wanted
     }
     fn show(&mut self, pic: &Picture) {
         let draw = self.drawn.is_none_or(|t| self.c.watching() && t.elapsed() >= PREVIEW_EVERY);
@@ -463,11 +484,38 @@ impl Session for Live<'_> {
 
 /// Picks a phone and records what is connected.
 fn find_phone<'a>(tools: &'a Tools, finder: &mut Finder, c: &Control) -> Option<Phone<'a>> {
-    let (way, key) = (lock(&c.options).way, lock(&c.key).clone());
-    let list = if way == Way::Wifi { vec![] } else { tools.devices().unwrap_or_default() };
-    let cable = list.iter().find(|d| d.state == "device");
-    let air = key.filter(|_| cable.is_none() && way != Way::Usb).and_then(|k| Some((finder.look(&k, SEARCH)?, k)));
-    let shown = cable.or(list.first());
+    let devices = if lock(&c.options).way == Way::Wifi { vec![] } else { tools.devices().unwrap_or_default() };
+    choose(tools, devices, finder, c)
+}
+
+fn choose<'a>(tools: &'a Tools, devices: Vec<Device>, finder: &mut Finder, c: &Control) -> Option<Phone<'a>> {
+    let Options { way, phone: want, .. } = lock(&c.options).clone();
+    let fits = |name: &str| want.is_empty() || same_model(name, &want);
+    let list = if way == Way::Wifi { vec![] } else { devices };
+    let cable = list.iter().find(|d| d.state == "device" && fits(&d.model));
+    let all = lock(&c.paired).clone();
+    let air = if cable.is_none() && way != Way::Usb {
+        // One without a name may be the wanted one.
+        let maybe: Vec<_> = all.iter().filter(|p| p.name.is_empty() || fits(&p.name)).cloned().collect();
+        let keys: Vec<_> = maybe.iter().map(|p| p.key.clone()).collect();
+        let found = finder.look(&keys, SEARCH);
+        for (p, f) in maybe.iter().zip(&found) {
+            if let (true, Some(f)) = (p.name.is_empty(), f) {
+                let _ = c.edit_paired(|l| l.iter_mut().filter(|q| q.key == p.key).for_each(|q| q.name = f.model.clone()));
+            }
+        }
+        keys.into_iter().zip(found).find_map(|(k, f)| f.filter(|f| fits(&f.model)).map(|f| (f, k)))
+    } else {
+        None
+    };
+    // A phone that has not allowed this computer yet does not tell its model.
+    let shown = cable.or(list.iter().find(|d| d.model.is_empty() || fits(&d.model)));
+    let mut phones: Vec<String> = lock(&c.paired).iter().map(|p| p.name.clone()).filter(|n| !n.is_empty()).collect();
+    for d in list.iter().filter(|d| d.state == "device") {
+        if !phones.iter().any(|p| same_model(p, &d.model)) {
+            phones.push(d.model.clone());
+        }
+    }
     let phase = match shown.map(|d| d.state.as_str()) {
         _ if air.is_some() => Phase::Idle,
         Some("device") => Phase::Idle,
@@ -488,13 +536,16 @@ fn find_phone<'a>(tools: &'a Tools, finder: &mut Finder, c: &Control) -> Option<
     }
     s.phase = phase;
     s.wifi = air.is_some();
+    s.phones = phones;
     if let Some((f, key)) = air {
         lock(&c.courier).visit(f.addr, &key);
         s.phone = f.model;
         return Some(Phone::Wifi(f.addr, key));
     }
     s.phone = shown.map(|d| if d.model.is_empty() { d.serial.clone() } else { d.model.clone() }).unwrap_or_default();
-    cable.map(|d| Phone::Usb(tools, d.serial.clone()))
+    let d = cable?;
+    lock(&c.courier).visit_cable(tools, &d.serial);
+    Some(Phone::Usb(tools, d.serial.clone()))
 }
 
 /// Runs until `Control::stop`.
@@ -527,7 +578,7 @@ pub fn run(c: &Control) -> AnyResult<()> {
         lock(&c.pending).clear();
         let set = lock(&c.kept).line();
         let key = if let Phone::Wifi(_, k) = &phone { Some(k.clone()) } else { None };
-        let mut live = Live { c, wanted, measured: 0, key, p: &mut p, used: Instant::now(), drawn: None, spare: vec![], turner: Turner::default(), flat: vec![] };
+        let mut live = Live { c, wanted, measured: 0, key, phone: name.clone(), p: &mut p, used: Instant::now(), drawn: None, spare: vec![], turner: Turner::default(), flat: vec![] };
         let r = stream(&phone, &cfg, &set, options.gpu, Duration::from_secs(1), &mut live);
         c.update(|s| (s.phase, s.fps, s.slow, s.status) = (Phase::Idle, 0.0, false, String::new()));
         match r {
@@ -607,6 +658,29 @@ impl Session for Check {
 }
 
 #[test]
+fn the_chosen_phone_is_used() {
+    let d = |serial: &str, state: &str, model: &str| Device { serial: serial.into(), state: state.into(), model: model.into() };
+    let (tools, mut finder) = (Tools::new(Default::default()), Finder::default());
+    let mut pick = |want: &str, devices: Vec<Device>| {
+        let c = Control::new(Options { way: Way::Usb, phone: want.into(), ..Default::default() }, |_| {});
+        c.set_paired(vec![]);
+        let serial = match choose(&tools, devices, &mut finder, &c) {
+            Some(Phone::Usb(_, s)) => s,
+            _ => String::new(),
+        };
+        let s = c.state();
+        (serial, s.phase, s.phones)
+    };
+    let two = || vec![d("1", "device", "SM-S9160"), d("2", "device", "Pixel-9")];
+    let names = || vec!["SM-S9160".to_string(), "Pixel-9".into()];
+    assert_eq!(pick("", two()), ("1".into(), Phase::Idle, names()));
+    assert_eq!(pick("Pixel 9", two()), ("2".into(), Phase::Idle, names()));
+    assert_eq!(pick("Xperia", two()), (String::new(), Phase::NoPhone, names()));
+    // It may be the one that has not allowed this computer yet.
+    assert_eq!(pick("Xperia", vec![d("3", "unauthorized", "")]), (String::new(), Phase::Unauthorized, vec![]));
+}
+
+#[test]
 fn lower_modes_are_tried_and_remembered() {
     let m = |width, height, fps| Mode { width, height, fps };
     let (wanted, mut l, mut tried) = (m(3840, 2160, 60), Lowered::default(), vec![]);
@@ -625,10 +699,10 @@ fn lower_modes_are_tried_and_remembered() {
 
 /// Measures the phone link alone, without the virtual camera, applying `steps` one after another.
 /// Keeps no pictures.
-pub fn check(o: &Options, key: Option<Key>, steps: Vec<String>, seconds: f64) -> AnyResult<()> {
+pub fn check(o: &Options, paired: Vec<Paired>, steps: Vec<String>, seconds: f64) -> AnyResult<()> {
     let tools = Tools::find()?;
     let c = Control::new(o.clone(), |s| println!("{s}"));
-    c.set_key(key);
+    c.set_paired(paired);
     let mut finder = Finder::default();
     let phone = (0..10).find_map(|_| find_phone(&tools, &mut finder, &c)).ok_or("no usable phone")?;
     let cfg = o.config(0);

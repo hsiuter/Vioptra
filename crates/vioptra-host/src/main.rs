@@ -39,7 +39,7 @@ fn run() -> AnyResult<()> {
         Some("uninstall") => setup::uninstall(),
         Some("run") => camera(&args[1..]),
         Some("phone") => phone(&args[1..]),
-        Some("app") => Ok(Tools::find()?.install_app()?),
+        Some("app") => Ok(Tools::find()?.install_app("")?),
         Some("pair") => pair(),
         Some("probe") => probe(args.get(1).map_or(Ok(usize::MAX), |n| n.parse())?),
         Some("selftest") => selftest(),
@@ -127,6 +127,7 @@ fn phone(args: &[String]) -> AnyResult<()> {
             }
             "--fps" => o.fps = value()?.parse::<u32>()?.clamp(1, 120),
             "--mbps" => o.mbps = Some(value()?.parse::<u32>()?.clamp(1, 200)),
+            "--phone" => o.phone = value()?.clone(),
             "--camera" => o.camera = value()?.clone(),
             "--seconds" => seconds = Some(value()?.parse()?),
             "--set" => set.push(value()?.clone()),
@@ -141,7 +142,7 @@ fn phone(args: &[String]) -> AnyResult<()> {
         return live::check(&o, wifi::load(), set, seconds.unwrap_or(6.0));
     }
     let c = Arc::new(live::Control::new(o, |s| println!("{s}")));
-    c.set_key(wifi::load());
+    c.set_paired(wifi::load());
     for s in &set {
         c.set(&settings::parse(s)?);
     }
@@ -193,7 +194,9 @@ fn pair() -> AnyResult<()> {
     println!("{}\nscan this in the Vioptra app; waiting 5 minutes", key.code());
     let start = Instant::now();
     let f = wifi::pair(&key, || start.elapsed().as_secs() < 300).ok_or("no phone scanned the code")?;
-    wifi::save(&key)?;
+    let mut list = wifi::load();
+    wifi::add(&mut list, wifi::Paired { key, name: f.model.clone() });
+    wifi::save(&list)?;
     println!("paired with {}", f.model);
     Ok(())
 }

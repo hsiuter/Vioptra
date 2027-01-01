@@ -24,6 +24,17 @@ const info = computed(() => pairs(state.value?.info ?? ""));
 const now = computed(() => pairs(state.value?.status ?? ""));
 const live = computed(() => state.value?.phase === "live");
 const canManual = computed(() => !!range(info.value, "iso"));
+// What this lens can do, once the phone has said so about the chosen one; phone apps before 0.4.0 do not say which.
+const formats = computed(() => (info.value.camera && info.value.camera === lensNow.value ? (info.value.formats ?? "").split(",").filter(Boolean) : []));
+const can = (size: string, fps: number) => (formats.value.length ? formats.value.includes(`${size}@${fps}`) : fps <= 30 || size !== "3840x2160");
+const SIZES = [["3840x2160", "4K"], ["1920x1080", "1080p"], ["1280x720", "720p"]];
+const sizes = computed(() => SIZES.map(([id, name]) => {
+  const ok = can(id, config.value?.fps ?? 30);
+  return { id, ok, name: ok || !formats.value.length ? name : `${name}${t.value.not}` };
+}));
+/** The size to use at 60 fps: the chosen one if possible, or "" if this lens has none. */
+const fastSize = computed(() => [config.value?.size ?? "", "1920x1080", "1280x720"].find((s) => s !== "auto" && s && can(s, 60)) ?? "");
+function goFast() { config.value!.fps = 60; config.value!.size = fastSize.value; }
 const fast = computed(() => (config.value?.fps ?? 30) > 30);
 
 // ---- keeping the Rust side up to date: at most every 60 ms while dragging, saved when it settles
@@ -81,11 +92,27 @@ const zoomPos = computed(() => Math.log2(zoom.value));
 const setZoom = (p: number) => { const z = 2 ** p; set("zoom", (Math.abs(z - 1) < 0.04 ? 1 : z).toFixed(2)); };
 const torch = computed({ get: () => get("torch") === "1", set: (v) => set("torch", v ? 1 : 0) });
 
+// ---- phones
+const phones = computed(() => {
+  const all = [...(state.value?.phones ?? [])], chosen = config.value?.phone;
+  if (chosen && !all.includes(chosen)) all.push(chosen);
+  return all;
+});
+
 // ---- lenses
 const lensList = computed(() => {
   const l = lenses(info.value.lenses || config.value?.lenses || "");
   return l.length ? l : [{ id: config.value?.camera ?? "0", front: false, mm: 0 }];
 });
+/** The lens in use: the phone takes its main one if it does not have the chosen one. */
+const lensNow = computed({
+  get: () => {
+    const id = config.value?.camera ?? "0", used = info.value.camera;
+    return used && !lenses(info.value.lenses ?? "").some((l) => l.id === id) ? used : id;
+  },
+  set: (id) => { config.value!.camera = id; },
+});
+const otherLens = computed(() => live.value && lensNow.value !== config.value?.camera);
 const lensName = (l: { id: string; front: boolean; mm: number }) =>
   !l.mm ? `${t.value.lens} ${l.id}` : `${l.front ? t.value.front : t.value.back} ${l.mm} mm${!l.front && l.mm < 18 ? t.value.ultrawide : ""}`;
 watch(() => info.value.lenses, (l) => { if (l && config.value && config.value.lenses !== l) config.value.lenses = l; });
@@ -149,6 +176,7 @@ function closePairing() {
   code.value = null;
   backend.pairStop();
 }
+const unpair = (name: string) => backend.unpair(name).catch((e) => { problem.value = String(e); });
 async function installApp() {
   appStep.value = "busy";
   appProblem.value = "";
@@ -172,7 +200,8 @@ const message = computed((): { title: string; body: string; install?: boolean; p
   if (!s || live.value) return null;
   if (!s.installed) return { title: t.value.installTitle, body: t.value.installBody, install: true };
   switch (s.phase) {
-    case "no_phone": if (s.paired && config.value?.way !== "usb") return { title: t.value.notFoundTitle, body: t.value.notFoundBody };
+    case "no_phone": if (config.value?.phone && phones.value.length > 1) return { title: t.value.chosenTitle(config.value.phone), body: t.value.chosenBody };
+      if (s.paired.length && config.value?.way !== "usb") return { title: t.value.notFoundTitle, body: t.value.notFoundBody };
       if (config.value?.way === "wifi") return { title: t.value.unpairedTitle, body: t.value.unpairedBody, pair: true };
       return { pair: true, title: t.value.plugTitle, body: t.value.plugBody };
     case "unauthorized": return { title: t.value.allowTitle, body: t.value.allowBody };
@@ -202,7 +231,7 @@ const older = (a: string, b: string) => {
 };
 const appOld = computed(() => {
   const s = state.value;
-  return !!s?.app && appStep.value !== "done" && (s.app === "old" || older(s.app, s.version));
+  return !!s?.app && (s.app === "old" || older(s.app, s.version));
 });
 
 // ---- diagnostics for problem reports
@@ -339,19 +368,21 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
 
     <aside>
       <div class="group">
+        <label v-if="phones.length > 1 || config.phone" class="row"><span>{{ t.phone }}</span>
+          <select v-model="config.phone"><option value="">{{ t.auto }}</option><option v-for="p in phones" :key="p" :value="p">{{ p }}</option></select>
+        </label>
         <label class="row"><span>{{ t.lens }}</span>
-          <select v-model="config.camera"><option v-for="l in lensList" :key="l.id" :value="l.id">{{ lensName(l) }}</option></select>
+          <select v-model="lensNow"><option v-for="l in lensList" :key="l.id" :value="l.id">{{ lensName(l) }}</option></select>
         </label>
         <label class="row"><span>{{ t.size }}</span>
           <select v-model="config.size">
-            <option value="auto">{{ t.byApp }}</option><option value="3840x2160" :disabled="fast">4K</option>
-            <option value="1920x1080">1080p</option><option value="1280x720">720p</option>
+            <option value="auto">{{ t.byApp }}</option><option v-for="s in sizes" :key="s.id" :value="s.id" :disabled="!s.ok">{{ s.name }}</option>
           </select>
         </label>
         <div class="row"><span>{{ t.fps }}</span>
           <div class="seg" role="group" :aria-label="t.fps">
             <button :aria-pressed="!fast" @click="config.fps = 30">30</button>
-            <button :aria-pressed="fast" @click="config.fps = 60; if (config.size !== '1280x720') config.size = '1920x1080'">60</button>
+            <button :aria-pressed="fast" :disabled="!fast && !fastSize" :title="fastSize ? undefined : t.no60" @click="goFast">60</button>
           </div>
         </div>
         <label class="row"><span>{{ t.bitrate }}</span>
@@ -367,6 +398,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <label class="row"><span>{{ t.mirror }}</span><input v-model="config.mirror" type="checkbox" class="switch" /></label>
       </div>
 
+      <p v-if="otherLens" class="note">{{ t.otherLens }}</p>
       <p v-if="live && !canManual" class="note">{{ t.only30 }}</p>
 
       <div class="group">
@@ -419,8 +451,10 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
           <select v-model="config.way"><option value="auto">{{ t.auto }}</option><option value="usb">USB</option><option value="wifi">Wi-Fi</option></select>
         </label>
         <div class="row"><span>{{ t.pairing }}</span>
-          <span class="actions"><button v-if="state?.paired" class="text" @click="backend.unpair()">{{ t.unpair }}</button>
-            <button class="text" @click="settings?.close(); pair()">{{ state?.paired ? t.pairAgain : t.pair }}</button></span>
+          <span class="actions"><button class="text" @click="settings?.close(); pair()">{{ state?.paired.length ? t.pairMore : t.pair }}</button></span>
+        </div>
+        <div v-for="p in state?.paired" :key="p" class="row"><span class="checked">{{ p || t.unnamed }}</span>
+          <button class="text" :aria-label="`${t.unpair} ${p}`" @click="unpair(p)">{{ t.unpair }}</button>
         </div>
       </div>
       <div class="group">

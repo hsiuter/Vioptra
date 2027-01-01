@@ -50,6 +50,8 @@ struct Config {
     /// Look for new versions without being asked.
     updates: bool,
     way: Way,
+    /// The model to use when there are several; empty for the first that is there.
+    phone: String,
     camera: String,
     /// "auto" follows the app using the camera; otherwise like "1920x1080".
     size: String,
@@ -68,7 +70,7 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            language: "auto".into(), updates: true, way: Way::Auto, camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false,
+            language: "auto".into(), updates: true, way: Way::Auto, phone: String::new(), camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false,
             controls: Default::default(), profiles: vec![], lenses: String::new(),
         }
     }
@@ -91,7 +93,7 @@ impl Config {
         }
         let turn = Turn { quarters: (self.rotate / 90) as u8, mirror: self.mirror };
         let mbps = (self.mbps > 0).then_some(self.mbps.min(200));
-        Ok(Options { way: self.way, camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true, turn })
+        Ok(Options { way: self.way, phone: self.phone.clone(), camera: self.camera.clone(), size, fps: self.fps.clamp(1, 60), mbps, gpu: true, turn })
     }
 }
 
@@ -185,7 +187,8 @@ fn report(app: AppHandle, v: State<Vioptra>) -> String {
         format!("Vioptra {}", app.package_info().version),
         format!("Windows: {}", setup::windows_version()),
         format!("Virtual camera installed: {}", if setup::installed().is_some() { "yes" } else { "no" }),
-        format!("Phone: {} by {way}, {:?}, paired: {}", or_none(&s.phone), s.phase, if s.paired { "yes" } else { "no" }),
+        format!("Phone: {} by {way}, {:?}, paired: {}", or_none(&s.phone), s.phase, s.paired.len()),
+        format!("Phones to choose from: {}, chosen: {}", or_none(&s.phones.join(", ")), if c.phone.is_empty() { "first" } else { &c.phone }),
         format!("Phone app: {}", or_none(&s.app)),
         format!("Chosen: connection {:?}, lens {}, {} at {} fps, {} Mb/s (0 = auto), turned {}, mirrored {}", c.way, c.camera, c.size, c.fps, c.mbps, c.rotate, c.mirror),
         format!("Controls: {}", or_none(&controls.join(" "))),
@@ -224,14 +227,13 @@ fn pair_start(v: State<Vioptra>) -> Result<Code, String> {
         if p.number != mine {
             return;
         }
-        p.state = if found.is_none() {
-            "expired"
-        } else if let Err(e) = wifi::save(&key) {
-            control.fail(&e.to_string());
-            "expired"
-        } else {
-            control.set_key(Some(key));
-            "done"
+        p.state = match found.map(|f| control.edit_paired(|l| wifi::add(l, wifi::Paired { key, name: f.model }))) {
+            None => "expired",
+            Some(Ok(())) => "done",
+            Some(Err(e)) => {
+                control.fail(&e.to_string());
+                "expired"
+            }
         };
     });
     Ok(Code { size: q.size(), path })
@@ -248,14 +250,15 @@ fn pair_stop(v: State<Vioptra>) {
 }
 
 #[tauri::command(async)]
-fn unpair(v: State<Vioptra>) {
-    wifi::forget();
-    v.control.set_key(None);
+fn unpair(v: State<Vioptra>, name: String) -> Result<(), String> {
+    wifi::forget_old();
+    v.control.edit_paired(|l| l.retain(|p| p.name != name)).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
-fn install_app() -> Result<(), String> {
-    Tools::find().and_then(|t| t.install_app()).map_err(|e| {
+fn install_app(v: State<Vioptra>) -> Result<(), String> {
+    let want = v.control.state().phone;
+    Tools::find().and_then(|t| t.install_app(&want)).map(|_| v.control.app_installed()).map_err(|e| {
         journal::note(&format!("installing the phone app: {e}"));
         e.to_string()
     })
@@ -312,7 +315,7 @@ fn main() {
         _ => {}
     }
     let control = Arc::new(Control::new(Options::default(), |_| {}));
-    control.set_key(wifi::load());
+    control.set_paired(wifi::load());
     let c = control.clone();
     let mut thread = None;
     let app = tauri::Builder::default()

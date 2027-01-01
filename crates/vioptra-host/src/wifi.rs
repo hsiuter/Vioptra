@@ -9,6 +9,7 @@ use rustls::crypto::{verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, IpAddr, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use std::io::{Error, Read, Result, Write};
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,9 +54,43 @@ impl Key {
     }
 }
 
-/// The pairing on disk, readable only by this Windows user.
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("dev.vioptra.desktop").join("phone.key"))
+/// A phone that scanned a code of this computer.
+#[derive(Clone, PartialEq)]
+pub struct Paired {
+    pub key: Key,
+    /// Its model; empty for a pairing made before 0.4.0 until the phone is found.
+    pub name: String,
+}
+
+/// The pairings on disk, readable only by this Windows user. The second is from before 0.4.0.
+fn files() -> Option<[PathBuf; 2]> {
+    let dir = PathBuf::from(std::env::var_os("APPDATA")?).join("dev.vioptra.desktop");
+    Some([dir.join("phones.key"), dir.join("phone.key")])
+}
+
+fn write(list: &[Paired]) -> String {
+    list.iter().map(|p| format!("{} {}\n", URL_SAFE_NO_PAD.encode(p.key.0), p.name.replace('\n', " "))).collect()
+}
+
+fn read(text: &str) -> Vec<Paired> {
+    let one = |l: &str| {
+        let (key, name) = l.split_once(' ')?;
+        Some(Paired { key: Key(URL_SAFE_NO_PAD.decode(key).ok()?.try_into().ok()?), name: name.into() })
+    };
+    text.lines().filter_map(one).collect()
+}
+
+/// Adds a pairing in front. It replaces an earlier one with the same model, which is most likely the
+/// same phone scanning again; that makes the phone forget the earlier one.
+pub fn add(list: &mut Vec<Paired>, new: Paired) {
+    list.retain(|p| !same_model(&p.name, &new.name));
+    list.insert(0, new);
+}
+
+/// ADB and the phone app spell a model differently, such as "Pixel-9" and "Pixel 9".
+pub fn same_model(a: &str, b: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    plain(a) == plain(b)
 }
 
 fn protect(data: &[u8], on: bool) -> AnyResult<Vec<u8>> {
@@ -73,20 +108,26 @@ fn protect(data: &[u8], on: bool) -> AnyResult<Vec<u8>> {
     }
 }
 
-pub fn save(key: &Key) -> AnyResult<()> {
-    let f = file().ok_or("no settings folder")?;
-    std::fs::create_dir_all(f.parent().unwrap_or(&f))?;
-    Ok(std::fs::write(f, protect(&key.0, true)?)?)
+pub fn save(list: &[Paired]) -> AnyResult<()> {
+    let [file, _] = files().ok_or("no settings folder")?;
+    std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+    Ok(std::fs::write(file, protect(write(list).as_bytes(), true)?)?)
 }
 
-pub fn load() -> Option<Key> {
-    let k = protect(&std::fs::read(file()?).ok()?, false).ok()?;
-    Some(Key(k.try_into().ok()?))
+pub fn load() -> Vec<Paired> {
+    let Some([file, old]) = files() else { return vec![] };
+    let open = |f| protect(&std::fs::read(f).ok()?, false).ok();
+    if file.exists() {
+        return open(file).map(|t| read(&String::from_utf8_lossy(&t))).unwrap_or_default();
+    }
+    let key = open(old).and_then(|k| Some(Key(k.try_into().ok()?)));
+    key.map(|key| Paired { key, name: String::new() }).into_iter().collect()
 }
 
-pub fn forget() {
-    if let Some(f) = file() {
-        let _ = std::fs::remove_file(f);
+/// Deletes the file of earlier versions, once someone unpairs.
+pub fn forget_old() {
+    if let Some([_, old]) = files() {
+        let _ = std::fs::remove_file(old);
     }
 }
 
@@ -96,11 +137,11 @@ pub struct Found {
     pub model: String,
 }
 
-/// Asks the network where the paired phone is.
+/// Asks the network where the paired phones are.
 #[derive(Default)]
 pub struct Finder {
     sockets: Vec<(Ipv4Addr, UdpSocket)>,
-    seen: Option<(Instant, [u8; 8], Found)>,
+    seen: HashMap<[u8; 8], (Instant, Found)>,
 }
 
 fn answer(buf: &[u8], id: &[u8; 8], from: SocketAddr) -> Option<Found> {
@@ -129,41 +170,49 @@ impl Finder {
         }
     }
 
-    pub fn look(&mut self, key: &Key, wait: Duration) -> Option<Found> {
-        let id = key.id();
+    /// The phone with each key, if it answers. Returns as soon as all have.
+    pub fn look(&mut self, keys: &[Key], wait: Duration) -> Vec<Option<Found>> {
+        let ids: Vec<_> = keys.iter().map(Key::id).collect();
         self.refresh();
-        self.seen.take_if(|s| s.1 != id || s.0.elapsed() > REMEMBER);
-        let ask = [&b"VIOQ"[..], &id].concat();
-        let (start, mut buf, mut asked) = (Instant::now(), [0; 256], 0);
-        while start.elapsed() < wait {
+        self.seen.retain(|id, s| ids.contains(id) && s.0.elapsed() <= REMEMBER);
+        let (start, mut buf, mut asked, mut answered) = (Instant::now(), [0; 256], 0, vec![false; ids.len()]);
+        while start.elapsed() < wait && answered.contains(&false) {
             // About one broadcast in twenty gets lost, so repeat it.
             if start.elapsed() >= AGAIN * asked {
                 asked += 1;
-                for (_, s) in &self.sockets {
-                    let _ = s.send_to(&ask, (Ipv4Addr::BROADCAST, PORT));
-                    if let Some((_, _, f)) = &self.seen {
-                        let _ = s.send_to(&ask, (f.addr.ip(), PORT));
+                for (id, _) in ids.iter().zip(&answered).filter(|a| !a.1) {
+                    let ask = [&b"VIOQ"[..], id].concat();
+                    for (_, s) in &self.sockets {
+                        let _ = s.send_to(&ask, (Ipv4Addr::BROADCAST, PORT));
+                        if let Some((_, f)) = self.seen.get(id) {
+                            let _ = s.send_to(&ask, (f.addr.ip(), PORT));
+                        }
                     }
                 }
             }
             for (_, s) in &self.sockets {
                 while let Ok((n, from)) = s.recv_from(&mut buf) {
-                    if let Some(f) = answer(&buf[..n], &id, from) {
-                        self.seen = Some((Instant::now(), id, f.clone()));
-                        return Some(f);
+                    for (i, id) in ids.iter().enumerate() {
+                        if let Some(f) = answer(&buf[..n], id, from) {
+                            self.seen.insert(*id, (Instant::now(), f));
+                            answered[i] = true;
+                        }
                     }
                 }
             }
             std::thread::sleep(Duration::from_millis(4));
         }
-        self.seen.as_ref().map(|s| s.2.clone())
+        ids.iter().map(|id| self.seen.get(id).map(|s| s.1.clone())).collect()
     }
 }
 
 fn version_answer(buf: &[u8], id: &[u8; 8]) -> Option<String> {
     let v = std::str::from_utf8(buf.strip_prefix(b"VIOW")?.strip_prefix(id)?).ok()?;
-    let good = v.len() <= 20 && v.split('.').count() == 3 && v.split('.').all(|n| n.parse::<u16>().is_ok());
-    good.then(|| v.into())
+    is_version(v).then(|| v.into())
+}
+
+pub fn is_version(v: &str) -> bool {
+    v.len() <= 20 && v.split('.').count() == 3 && v.split('.').all(|n| n.parse::<u16>().is_ok())
 }
 
 /// The version of the phone app, or None if it stays silent as it did before 0.3.0.
@@ -249,7 +298,7 @@ fn authenticate(link: &mut (impl Read + Write), key: &Key, cert: &[u8]) -> Resul
 pub fn pair(key: &Key, go: impl Fn() -> bool) -> Option<Found> {
     let mut finder = Finder::default();
     while go() {
-        if let Some(f) = finder.look(key, Duration::from_millis(500)) {
+        if let Some(f) = finder.look(std::slice::from_ref(key), Duration::from_millis(500)).remove(0) {
             if connect(f.addr, key).is_ok() {
                 return Some(f);
             }
@@ -326,6 +375,18 @@ mod tests {
         assert_eq!(say("0.3.0").as_deref(), Some("0.3.0"));
         assert!(["", "0.3", "0.3.0 x", "0.3.x", "1.2.3.4"].iter().all(|v| say(v).is_none()));
         assert_eq!(version_answer(b"VIOWxxxxxxxx0.3.0", &[3; 8]), None);
+    }
+
+    #[test]
+    fn pairings_are_kept_and_replaced() {
+        let p = |n: u8, name: &str| Paired { key: Key([n; 32]), name: name.into() };
+        let mut l = vec![p(1, "")];
+        add(&mut l, p(2, "Pixel 9"));
+        add(&mut l, p(3, "SM-S9160"));
+        add(&mut l, p(4, "pixel-9"));
+        assert!(l == [p(4, "pixel-9"), p(3, "SM-S9160"), p(1, "")]);
+        assert!(read(&write(&l)) == l);
+        assert!(read("x y\nnonsense\n").is_empty());
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Learns the version of the phone app and tells it ours, so that both can say when the app is too
-//! old. Runs beside the video, which never waits for it.
+//! old. By USB it asks Android instead, so the app need not run. Runs beside the video, which never
+//! waits for it.
+use crate::phone::Tools;
 use crate::wifi::{self, Key};
 use crate::{journal, VERSION};
 use std::io::{Error, Read, Result, Write};
@@ -20,10 +22,17 @@ struct Shared {
     busy: AtomicBool,
 }
 
+#[derive(Clone, PartialEq)]
+enum Place {
+    Air(SocketAddr, Key),
+    /// The serial number.
+    Cable(String),
+}
+
 #[derive(Default)]
 pub struct Courier {
     shared: Arc<Shared>,
-    visited: Option<(Instant, SocketAddr, Key)>,
+    visited: Option<(Instant, Place)>,
 }
 
 impl Courier {
@@ -31,35 +40,58 @@ impl Courier {
         self.shared.app.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// After the app was installed from here.
+    pub fn installed(&self) {
+        *self.shared.app.lock().unwrap_or_else(|e| e.into_inner()) = VERSION.into();
+    }
+
     /// Call whenever the phone is seen on the network.
     pub fn visit(&mut self, addr: SocketAddr, key: &Key) {
-        let same = self.visited.as_ref().is_some_and(|v| v.1 == addr && v.2 == *key);
+        let key = key.clone();
+        self.ask(Place::Air(addr, key.clone()), move |known| match wifi::app_version(addr, &key) {
+            Some(v) if v == known => known, // it has heard from us already
+            Some(v) => match wifi::connect(addr, &key).and_then(|mut l| tell(&mut l)) {
+                Ok(()) => {
+                    journal::note(&format!("phone app {v}"));
+                    v
+                }
+                Err(e) => {
+                    journal::note(&format!("phone app {v}, telling it our version failed: {e}"));
+                    String::new() // so that the next visit tries again
+                }
+            },
+            None if known.is_empty() => {
+                journal::note("the phone app does not tell its version, so it is older than 0.3.0");
+                OLD.into()
+            }
+            None => known,
+        });
+    }
+
+    /// Call whenever the phone is seen on a cable. Without the app there is nothing to update.
+    pub fn visit_cable(&mut self, tools: &Tools, serial: &str) {
+        let ask = tools.app_version(serial);
+        self.ask(Place::Cable(serial.into()), move |known| {
+            let v = ask().unwrap_or_default();
+            if v != known {
+                journal::note(&format!("phone app {}", if v.is_empty() { "not installed" } else { &v }));
+            }
+            v
+        });
+    }
+
+    /// Runs `find`, which gets the version known so far, unless that was done here a moment ago.
+    fn ask(&mut self, place: Place, find: impl FnOnce(String) -> String + Send + 'static) {
+        let same = self.visited.as_ref().is_some_and(|v| v.1 == place);
         if self.shared.busy.load(Relaxed) || (same && self.visited.as_ref().is_some_and(|v| v.0.elapsed() < EVERY)) {
             return;
         }
         let known = if same { self.app() } else { String::new() };
-        self.visited = Some((Instant::now(), addr, key.clone()));
+        self.visited = Some((Instant::now(), place));
         self.shared.busy.store(true, Relaxed);
-        let (shared, key) = (self.shared.clone(), key.clone());
+        let shared = self.shared.clone();
         std::thread::spawn(move || {
-            let app = match wifi::app_version(addr, &key) {
-                Some(v) if v == known => known, // it has heard from us already
-                Some(v) => match wifi::connect(addr, &key).and_then(|mut l| tell(&mut l)) {
-                    Ok(()) => {
-                        journal::note(&format!("phone app {v}"));
-                        v
-                    }
-                    Err(e) => {
-                        journal::note(&format!("phone app {v}, telling it our version failed: {e}"));
-                        String::new() // so that the next visit tries again
-                    }
-                },
-                None if known.is_empty() => {
-                    journal::note("the phone app does not tell its version, so it is older than 0.3.0");
-                    OLD.into()
-                }
-                None => known,
-            };
+            let app = find(known);
             *shared.app.lock().unwrap_or_else(|e| e.into_inner()) = app;
             shared.busy.store(false, Relaxed);
         });

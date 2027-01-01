@@ -64,11 +64,11 @@ final class Camera {
     private boolean manualFocus;
     private long reported;
 
-    Camera(CameraManager manager, String id, int width, int height, int fps, Session owner) throws Exception {
-        this.id = id;
+    Camera(CameraManager manager, String asked, int width, int height, int fps, Session owner) throws Exception {
         this.fps = fps;
         this.owner = owner;
         this.manager = manager;
+        id = known(manager, asked);
         about = manager.getCameraCharacteristics(id);
         Size size = new Size(width, height);
         StreamConfigurationMap map = about.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -83,6 +83,26 @@ final class Camera {
         manualSensor = sensor && highSpeed == null;
         thread.start();
         handler = new Handler(thread.getLooper());
+    }
+
+    /** `asked`, or the main lens if this phone has no such lens, as after changing phones. */
+    private static String known(CameraManager manager, String asked) throws CameraAccessException {
+        String[] all = manager.getCameraIdList();
+        if (all.length == 0 || Arrays.asList(all).contains(asked)) {
+            return asked;
+        }
+        try {
+            manager.getCameraCharacteristics(asked); // some phones have lenses that they do not list
+            return asked;
+        } catch (IllegalArgumentException | CameraAccessException e) {
+            for (String lens : all) {
+                Integer facing = manager.getCameraCharacteristics(lens).get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                    return lens;
+                }
+            }
+            return all[0];
+        }
     }
 
     /** Whether the ordinary mode, the one with manual settings, is fast enough. */
@@ -143,7 +163,7 @@ final class Camera {
 
     /** What this lens can do, as key=value; manual ranges are missing when they do not apply. */
     String info() {
-        StringBuilder s = new StringBuilder("sensor_fps=" + sensorFps() + " min_frame_ns=" + minFrame);
+        StringBuilder s = new StringBuilder("camera=" + id + " sensor_fps=" + sensorFps() + " min_frame_ns=" + minFrame);
         if (manualSensor) {
             Range<Integer> iso = about.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
             Range<Long> t = shutterRange();

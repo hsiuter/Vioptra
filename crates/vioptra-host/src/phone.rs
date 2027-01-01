@@ -42,7 +42,7 @@ impl Tools {
     }
 
     /// Each has its own file, as it deletes that when it is done.
-    fn new(dir: PathBuf) -> Self {
+    pub(crate) fn new(dir: PathBuf) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!("vioptra-server-{}-{}.jar", std::process::id(), NEXT.fetch_add(1, Relaxed));
         Self { dir, jar: std::env::temp_dir().join(name) }
@@ -71,14 +71,22 @@ impl Tools {
         Ok(String::from_utf8_lossy(&o.stdout).trim().to_string())
     }
 
-    /// Puts the Wi-Fi app on the phone that is plugged in, or updates it.
-    pub fn install_app(&self) -> Result<()> {
-        let ready = self.devices()?.into_iter().find(|d| d.state == "device").ok_or(Error::other("no phone on USB"))?;
+    /// Puts the Wi-Fi app on the phone that is plugged in, or updates it; on `want` if there are several.
+    pub fn install_app(&self, want: &str) -> Result<()> {
+        let ready: Vec<_> = self.devices()?.into_iter().filter(|d| d.state == "device").collect();
+        let ready = ready.iter().find(|d| wifi::same_model(&d.model, want)).or(ready.first()).ok_or(Error::other("no phone on USB"))?;
         let apk = self.jar.with_extension("apk");
         std::fs::write(&apk, APP)?;
         let r = self.adb_run(&ready.serial, &["install", "-r", &apk.to_string_lossy()]);
         let _ = std::fs::remove_file(&apk);
         r.map(|_| ())
+    }
+
+    /// Finds the version of the installed phone app when called; None without the app.
+    pub fn app_version(&self, serial: &str) -> impl FnOnce() -> Option<String> + Send + 'static {
+        let mut c = self.adb(serial);
+        c.args(["shell", "dumpsys", "package", "dev.vioptra.app"]);
+        move || version_name(&String::from_utf8_lossy(&c.output().ok()?.stdout))
     }
 
     pub fn devices(&self) -> Result<Vec<Device>> {
@@ -101,6 +109,11 @@ pub struct Device {
     /// "device" when usable.
     pub state: String,
     pub model: String,
+}
+
+fn version_name(dump: &str) -> Option<String> {
+    let v = dump.lines().find_map(|l| l.trim().strip_prefix("versionName="))?;
+    wifi::is_version(v).then(|| v.into())
 }
 
 fn parse_devices(text: &str) -> Vec<Device> {
@@ -338,6 +351,13 @@ mod tests {
         assert_eq!(std::fs::read(a.server().unwrap()).unwrap(), SERVER);
         drop(a);
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn app_version_is_found() {
+        let dump = "Packages:\n  Package [dev.vioptra.app] (1):\n    versionCode=3 minSdk=31\r\n    versionName=0.3.0\r\n";
+        assert_eq!(version_name(dump).as_deref(), Some("0.3.0"));
+        assert_eq!(version_name("Unable to find package: dev.vioptra.app"), None);
     }
 
     #[test]
