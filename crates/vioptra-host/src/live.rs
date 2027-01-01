@@ -4,7 +4,7 @@ use crate::courier::Courier;
 use crate::decode::{small_rgba, Decoder, Picture};
 use crate::flow::Flow;
 use crate::orient::{Turn, Turner};
-use crate::journal;
+use crate::{journal, pattern};
 use crate::phone::{is_format_problem, Config, Device, Packet, Phone, Tools};
 use crate::wifi::{self, same_model, Finder, Key, Paired};
 use crate::{settings, AnyResult};
@@ -257,6 +257,7 @@ pub enum Phase {
 #[derive(Clone, Default, serde::Serialize)]
 pub struct State {
     pub phase: Phase,
+    pub paused: bool,
     /// Why the last attempt failed; empty while things work.
     pub error: String,
     pub phone: String,
@@ -304,6 +305,7 @@ pub struct Control {
     preview: Mutex<Preview>,
     courier: Mutex<Courier>,
     watched: AtomicU64,
+    paused: AtomicBool,
     stop: AtomicBool,
     log: Box<dyn Fn(&str) + Send + Sync>,
 }
@@ -316,12 +318,26 @@ impl Control {
     pub fn new(options: Options, log: impl Fn(&str) + Send + Sync + 'static) -> Self {
         Self {
             options: Mutex::new(options), paired: Default::default(), kept: Default::default(), pending: Default::default(), state: Default::default(),
-            preview: Default::default(), courier: Default::default(), watched: AtomicU64::new(0), stop: AtomicBool::new(false),
+            preview: Default::default(), courier: Default::default(), watched: AtomicU64::new(0), paused: AtomicBool::new(false), stop: AtomicBool::new(false),
             log: Box::new(move |s| {
                 journal::note(s);
                 log(s)
             }),
         }
+    }
+
+    /// While paused, programs see a pause sign and the phone's camera is off.
+    pub fn set_paused(&self, on: bool) {
+        if self.paused.swap(on, Relaxed) != on {
+            (self.log)(if on { "paused" } else { "resumed" });
+        }
+        self.update(|s| s.paused = on);
+        if on {
+            lock(&self.preview).rgba.clear();
+        }
+    }
+    pub fn paused(&self) -> bool {
+        self.paused.load(Relaxed)
     }
 
     /// The phone app was just installed from here, so it is as new as this program.
@@ -421,9 +437,12 @@ impl Session for Live<'_> {
         let paired = self.key.as_ref().is_none_or(|k| lock(&self.c.paired).iter().any(|p| p.key == *k));
         let chosen = lock(&self.c.options).phone.clone();
         let chosen = chosen.is_empty() || same_model(&chosen, &self.phone);
-        way && paired && chosen && !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.wanted
+        way && paired && chosen && !self.c.paused() && !self.c.stopping() && self.used.elapsed() < IDLE && lock(&self.c.options).config(width) == self.wanted
     }
     fn show(&mut self, pic: &Picture) {
+        if self.c.paused() {
+            return; // not even one more picture
+        }
         let draw = self.drawn.is_none_or(|t| self.c.watching() && t.elapsed() >= PREVIEW_EVERY);
         let (mut rgba, mut size) = (std::mem::take(&mut self.spare), (0, 0));
         let turn = lock(&self.c.options).turn;
@@ -447,6 +466,9 @@ impl Session for Live<'_> {
         if draw {
             self.drawn = Some(Instant::now());
             let mut p = lock(&self.c.preview);
+            if self.c.paused() {
+                return;
+            }
             (p.w, p.h) = size;
             std::mem::swap(&mut p.rgba, &mut rgba);
             p.seq += 1;
@@ -557,6 +579,18 @@ pub fn run(c: &Control) -> AnyResult<()> {
     while !c.stopping() {
         let d = p.demand();
         c.update(|s| s.in_use = d.is_some());
+        if c.paused() {
+            if d.is_some() {
+                p.publish(1920, 1080, |b| pattern::draw_pause(b, 1920, 1080));
+            }
+            // The window goes on showing which phones there are.
+            if looked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                looked = Some(Instant::now());
+                find_phone(&tools, &mut finder, c);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         let wanted = d.is_some() || c.watching();
         if !wanted && looked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             std::thread::sleep(Duration::from_millis(50));

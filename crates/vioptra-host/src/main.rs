@@ -150,6 +150,10 @@ fn phone(args: &[String]) -> AnyResult<()> {
     let typed = c.clone();
     std::thread::spawn(move || {
         for l in std::io::stdin().lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
+            if let "pause" | "resume" = l.trim() {
+                typed.set_paused(l.trim() == "pause");
+                continue;
+            }
             if l.trim() != "show" {
                 match settings::parse(&l) {
                     Ok(s) => typed.set(&s),

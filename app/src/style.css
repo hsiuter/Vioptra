@@ -18,6 +18,7 @@ output, dd, .format { font-variant-numeric: tabular-nums; }
 .badge.on { background: var(--ok); color: #10231a; }
 .format { color: var(--dim); }
 .phone { margin-right: auto; }
+.pause[aria-pressed="true"] { background: var(--held); color: #241900; font-weight: 600; }
 .gear { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; background: none; color: var(--dim); }
 .gear:hover { color: var(--text); }
 .gear svg { width: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }

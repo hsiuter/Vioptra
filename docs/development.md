@@ -37,7 +37,7 @@ The first build creates `.keys/`, which signs the phone app. Keep it: phones ref
 with another key.
 
 `pnpm dev` in `app/` shows the interface in a browser with made-up data. Add `?manual`, `?fast`,
-`?slow`, `?lowered`, `?wifi`, `?wifi&app=old`, `?phones`, `?lens=9`, `?formats=1920x1080@30`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
+`?slow`, `?lowered`, `?wifi`, `?wifi&app=old`, `?paused`, `?phones`, `?lens=9`, `?formats=1920x1080@30`, `?phase=no_phone` or `?setup` for other states, and `?lang=en` or `?lang=zh`.
 The texts of both languages are in `app/src/text.ts`.
 
 ## Releasing

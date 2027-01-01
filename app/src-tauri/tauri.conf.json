@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Vioptra", "width": 1080, "height": 700, "minWidth": 860, "minHeight": 560, "backgroundColor": "#17181a", "theme": "Dark" }],
+    "windows": [{ "title": "Vioptra", "visible": false, "width": 1080, "height": 700, "minWidth": 860, "minHeight": 560, "backgroundColor": "#17181a", "theme": "Dark" }],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
     }

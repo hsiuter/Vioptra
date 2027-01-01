@@ -6,6 +6,19 @@ const BITS: usize = 24;
 const GUARD: [bool; 4] = [true, false, true, false];
 const CELLS: usize = BITS + GUARD.len();
 
+/// A dark picture with a pause sign, so that others see that the camera is off on purpose.
+pub fn draw_pause(buf: &mut [u8], w: usize, h: usize) {
+    let (luma, chroma) = buf.split_at_mut(w * h);
+    luma.fill(28);
+    chroma.fill(128);
+    let (tall, wide) = (h / 5, h / 18);
+    for y in (h - tall) / 2..(h + tall) / 2 {
+        for x in [w / 2 - wide * 3 / 2, w / 2 + wide / 2] {
+            luma[y * w + x..][..wide].fill(150);
+        }
+    }
+}
+
 pub fn draw(buf: &mut [u8], w: usize, h: usize, stamp: u64) {
     assert_eq!(buf.len(), nv12_len(w as u32, h as u32));
     // Y, U, V of white, yellow, cyan, green, magenta, red, blue, black (BT.601, limited range)
@@ -68,4 +81,16 @@ fn barcode_round_trips() {
     }
     assert_eq!(read(&[28; 640 * 360], 640, 640, 360), None);
     assert_eq!(age(5, 0xFFFFFF), 6);
+}
+
+#[test]
+fn the_pause_sign_is_centred() {
+    let (w, h) = (1920, 1080);
+    let mut b = vec![0; nv12_len(w as u32, h as u32)];
+    draw_pause(&mut b, w, h);
+    let middle = &b[h / 2 * w..][..w];
+    let lit = |x: usize| middle[x] == 150;
+    assert!((0..w).all(|x| lit(x) == lit(w - 1 - x)), "both halves are alike");
+    assert_eq!((0..w).filter(|x| lit(*x)).count(), 120);
+    assert!(!lit(w / 2) && b[w * h..].iter().all(|c| *c == 128));
 }

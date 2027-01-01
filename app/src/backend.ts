@@ -1,5 +1,6 @@
 // The Rust side, or a stand-in with made-up data when opened in a normal browser (pnpm dev).
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { Language } from "./text";
 
 export type Controls = Record<string, string>;
@@ -17,11 +18,15 @@ export interface Update {
 }
 export interface Mode { width: number; height: number; fps: number }
 export interface State {
-  phase: Phase; error: string; phone: string; in_use: boolean; wifi: boolean; app: string; paired: string[]; phones: string[];
+  phase: Phase; paused: boolean; error: string; phone: string; in_use: boolean; wifi: boolean; app: string; paired: string[]; phones: string[];
   width: number; height: number; fps: number; mbps: number; slow: boolean; lowered: [Mode, Mode] | null; info: string; status: string; installed: boolean;
   version: string; update: Update;
 }
 export interface Code { size: number; path: string }
+export interface Words {
+  open: string; quit: string; pause: string; profiles: string; lenses: string; all_auto: string;
+  used: string[]; lens_list: [string, string][]; lens: string;
+}
 interface Backend {
   state(): Promise<State>;
   loadConfig(): Promise<Config>;
@@ -29,7 +34,12 @@ interface Backend {
   preview(seen: number): Promise<ArrayBuffer>;
   install(): Promise<void>;
   report(): Promise<string>;
-  setTray(open: string, quit: string): Promise<void>;
+  setTray(words: Words): Promise<void>;
+  /** Calls back when the tray menu changed the configuration. */
+  onConfig(changed: () => void): void;
+  setPaused(on: boolean): Promise<void>;
+  autostart(): Promise<boolean>;
+  setAutostart(on: boolean): Promise<void>;
   checkUpdate(): Promise<void>;
   installUpdate(): Promise<void>;
   installApp(): Promise<void>;
@@ -46,7 +56,11 @@ const real: Backend = {
   preview: (seen) => invoke("preview", { seen }),
   install: () => invoke("install"),
   report: () => invoke("report"),
-  setTray: (open, quit) => invoke("set_tray", { open, quit }),
+  setTray: (words) => invoke("set_tray", { words }),
+  onConfig: (changed) => { listen("config", changed); },
+  setPaused: (on) => invoke("set_paused", { on }),
+  autostart: () => invoke("autostart"),
+  setAutostart: (on) => invoke("set_autostart", { on }),
   checkUpdate: () => invoke("check_update"),
   installUpdate: () => invoke("install_update"),
   installApp: () => invoke("install_app"),
@@ -59,6 +73,7 @@ const real: Backend = {
 function fake(): Backend {
   const q = new URLSearchParams(location.search);
   const phase = (q.get("phase") ?? "live") as Phase;
+  let paused = q.has("paused"), autostart = false;
   const live = phase === "live";
   let update: Update = { step: (q.get("update") ?? "none") as Update["step"], version: q.has("update") ? "0.5.0" : "", percent: 0 };
   const en = q.get("lang") === "en";
@@ -73,7 +88,7 @@ function fake(): Backend {
   const ranges = fast ? "" : "iso=50..3200 shutter_ns=49856..33333333 focus=0..10.0 wb=2000..10000 ";
   return {
     state: async () => ({
-      phase, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), app: q.get("app") ?? "", paired, phones: paired,
+      phase: paused && live ? "idle" : phase, paused, error: q.get("error") ?? "", phone: phase === "no_phone" ? "" : "SM-S9160", in_use: q.has("used"), wifi: q.has("wifi"), app: q.get("app") ?? "", paired, phones: paired,
       width: 1920, height: 1080, fps: live ? 29.97 : 0, mbps: q.has("slow") ? 5.8 : 24.6, slow: q.has("slow"),
       lowered: q.has("lowered") ? [{ width: 3840, height: 2160, fps: 30 }, { width: 1920, height: 1080, fps: 30 }] : null, installed: !q.has("setup"), version: "0.4.0", update,
       info: live ? `camera=0 sensor_fps=30 formats=${q.get("formats") ?? "3840x2160@30,1920x1080@30,1920x1080@60,1280x720@30,1280x720@60"} ${ranges}ev=-2.0..2.0 zoom=0.6..10.0 lenses=0/back/23,1/front/25,2/back/13,3/front/30 torch=1` : "",
@@ -94,6 +109,10 @@ function fake(): Backend {
     install: async () => {},
     report: async () => "Vioptra 0.4.0\nWindows: 25H2, build 26200\nPhone: SM-S9160 by USB, Live, paired: no\n\nEvents (seconds since the start; now 12):\n     0.4  phone ready\n     1.0  opening camera 0 at 1920x1080, 30 fps\n",
     setTray: async () => {},
+    onConfig: () => {},
+    setPaused: async (on) => { paused = on; },
+    autostart: async () => autostart,
+    setAutostart: async (on) => { autostart = on; },
     checkUpdate: async () => { update = { ...update, step: "checking" }; setTimeout(() => { update = { ...update, step: "available", version: "0.5.0" }; }, 700); },
     installUpdate: async () => { update = { ...update, step: "downloading", percent: 42 }; },
     installApp: async () => {},

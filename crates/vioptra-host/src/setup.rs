@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::AnyResult;
 use vioptra_ipc::CLSID_STR;
 use windows::core::{w, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::IsUserAnAdmin;
@@ -54,6 +54,36 @@ fn sweep(keep: Option<&PathBuf>) {
             discard(&f);
         }
     }
+}
+
+const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+/// Where Task Manager notes what someone turned off there.
+const APPROVED: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+/// The installer's uninstaller removes the entry with this name.
+const ENTRY: PCWSTR = w!("Vioptra");
+
+/// Whether Windows starts the window, in the tray, when this user signs in.
+pub fn starts_with_windows() -> bool {
+    let has = |sub: &str, flags, data: Option<*mut std::ffi::c_void>, len: &mut u32| unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(sub), ENTRY, flags, None, data, Some(len)).is_ok()
+    };
+    let (mut state, mut len) = ([0u8; 12], 12);
+    let noted = has(APPROVED, RRF_RT_REG_BINARY, Some(state.as_mut_ptr().cast()), &mut len);
+    has(RUN, RRF_RT_REG_SZ, None, &mut 0) && !(noted && state[0] & 1 == 1)
+}
+
+pub fn start_with_windows(on: bool) -> AnyResult<()> {
+    let clear = |sub: &str| match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(sub), ENTRY) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+        e => e.ok(),
+    };
+    clear(APPROVED)?;
+    if !on {
+        return Ok(clear(RUN)?);
+    }
+    let v: Vec<u16> = format!("\"{}\" --hidden", std::env::current_exe()?.display()).encode_utf16().chain([0]).collect();
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN), ENTRY, REG_SZ.0, Some(v.as_ptr().cast()), v.len() as u32 * 2).ok()? };
+    Ok(())
 }
 
 fn read(sub: &HSTRING, name: PCWSTR) -> Option<String> {

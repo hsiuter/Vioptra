@@ -6,8 +6,8 @@
     <string name="need_camera_help">Vioptra 會把鏡頭畫面傳到你的電腦。請允許使用相機。</string>
     <string name="off">已關閉</string>
     <string name="off_help">電腦目前無法使用這支手機的鏡頭。</string>
-    <string name="ready">待命中</string>
-    <string name="ready_help">已和 %1$s 配對。在電腦的任何程式選擇「Vioptra」鏡頭即可。你可以鎖定手機螢幕。</string>
+    <string name="ready">Wi-Fi 待命中</string>
+    <string name="ready_help">已和 %1$s 配對。在電腦的任何程式選擇「Vioptra」鏡頭即可。你可以鎖定手機螢幕。\n\n使用 USB 線時不需要開啟這個 App，這裡也不會顯示鏡頭使用中。</string>
     <string name="live">鏡頭使用中</string>
     <string name="live_help">%1$s 正在使用鏡頭。你可以切換到其他 App 或鎖定螢幕。</string>
     <string name="scan">掃描 QR Code</string>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { backend, type Code, type Config, type Mode, type Profile, type State, type Video } from "./backend";
+import { backend, type Code, type Config, type Mode, type Profile, type State, type Video, type Words } from "./backend";
 import Dial from "./Dial.vue";
 import { focusText, isoStops, lenses, nearest, pairs, range, shutterStops, shutterText } from "./lens";
 import { htmlLanguage, language, t } from "./text";
@@ -38,7 +38,7 @@ function goFast() { config.value!.fps = 60; config.value!.size = fastSize.value;
 const fast = computed(() => (config.value?.fps ?? 30) > 30);
 
 // ---- keeping the Rust side up to date: at most every 60 ms while dragging, saved when it settles
-let sendTimer = 0, saveTimer = 0, dirty = false;
+let sendTimer = 0, saveTimer = 0, dirty = false, known = "";
 async function push(save: boolean) {
   try {
     await backend.setConfig(JSON.parse(JSON.stringify(config.value)), save);
@@ -48,12 +48,21 @@ async function push(save: boolean) {
   }
 }
 watch(config, (_, old) => {
-  if (!old) return;
+  if (!old || JSON.stringify(config.value) === known) return; // just read, nothing to send
+  known = "";
   dirty = true;
   sendTimer ||= window.setTimeout(() => { sendTimer = 0; push(false); }, 60);
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => { dirty = false; push(true); }, 600);
 }, { deep: true });
+async function reload() {
+  const c = await backend.loadConfig();
+  known = JSON.stringify(c);
+  clearTimeout(sendTimer); clearTimeout(saveTimer);
+  sendTimer = 0; dirty = false;
+  config.value = c;
+  if (isManual("wb")) kelvin.value = Number(get("wb"));
+}
 const flush = () => { if (dirty) push(true); };
 
 const get = (k: string) => config.value?.controls[k] ?? "auto";
@@ -122,6 +131,7 @@ const videoNow = (): Video => ({ camera: config.value!.camera, size: config.valu
 const sameVideo = (v?: Partial<Video>) => !v || (Object.keys(v) as (keyof Video)[]).every((k) => v[k] === config.value![k]);
 // Several can match; one that also names the lens and format says more than the others.
 const matches = computed(() => { const m = config.value!.profiles.filter(fits); const full = m.filter((p) => p.video); return full.length ? full : m; });
+const allAuto = computed(() => !matches.value.length && same({}, config.value!.controls));
 const inUse = (p: Profile) => matches.value.includes(p);
 const fits = (p: Profile) => sameVideo(p.video) && same(p.controls, config.value!.controls);
 function same(a: Record<string, string>, b: Record<string, string>) {
@@ -191,14 +201,16 @@ const badge = computed(() => {
   const s = state.value;
   if (!s) return { tone: "", text: t.value.starting };
   if (!s.installed) return { tone: "warn", text: t.value.notInstalled };
+  if (s.paused) return { tone: "warn", text: t.value.paused };
   if (s.phase === "live") return s.in_use ? { tone: "on", text: t.value.inUse } : { tone: "ok", text: t.value.previewing };
   if (s.phase === "idle" || s.phase === "opening") return { tone: "ok", text: t.value.standby };
   return { tone: "warn", text: t.value.notConnected };
 });
-const message = computed((): { title: string; body: string; install?: boolean; pair?: boolean } | null => {
+const message = computed((): { title: string; body: string; install?: boolean; pair?: boolean; resume?: boolean } | null => {
   const s = state.value;
   if (!s || live.value) return null;
   if (!s.installed) return { title: t.value.installTitle, body: t.value.installBody, install: true };
+  if (s.paused) return { title: t.value.pausedTitle, body: t.value.pausedBody, resume: true };
   switch (s.phase) {
     case "no_phone": if (config.value?.phone && phones.value.length > 1) return { title: t.value.chosenTitle(config.value.phone), body: t.value.chosenBody };
       if (s.paired.length && config.value?.way !== "usb") return { title: t.value.notFoundTitle, body: t.value.notFoundBody };
@@ -234,6 +246,18 @@ const appOld = computed(() => {
   return !!s?.app && (s.app === "old" || older(s.app, s.version));
 });
 
+// ---- pause and start with Windows
+const setPaused = (on: boolean) => backend.setPaused(on).catch((e) => { problem.value = String(e); });
+const autostart = ref(false);
+async function openSettings() {
+  autostart.value = await backend.autostart(); // Task Manager can change it too
+  settings.value?.showModal();
+}
+async function setAutostart() {
+  try { await backend.setAutostart(autostart.value); } catch (e) { problem.value = String(e); }
+  autostart.value = await backend.autostart();
+}
+
 // ---- diagnostics for problem reports
 const report = ref("");
 const copied = ref(false);
@@ -253,8 +277,14 @@ async function install() {
 watch(() => config.value?.language, (l) => { if (l) language.value = l; });
 watch(t, (t) => {
   document.documentElement.lang = htmlLanguage.value;
-  backend.setTray(t.trayOpen, t.trayQuit);
 }, { immediate: true });
+const words = computed((): Words | null => config.value && {
+  open: t.value.trayOpen, quit: t.value.trayQuit, pause: t.value.pause, profiles: t.value.profiles, lenses: t.value.lens, all_auto: t.value.allAuto,
+  used: [...(allAuto.value ? [""] : []), ...matches.value.map((p) => p.name)],
+  lens_list: lensList.value.map((l): [string, string] => [l.id, lensName(l)]), lens: lensNow.value,
+});
+// Also when a profile comes or goes, which the menu lists.
+watch(() => JSON.stringify([words.value, config.value?.profiles.map((p) => p.name)]), () => { if (words.value) backend.setTray(words.value); });
 
 // ---- updates
 const offer = computed(() => {
@@ -301,8 +331,8 @@ async function pollPreview() {
 }
 onMounted(async () => {
   window.addEventListener("blur", flush);
-  config.value = await backend.loadConfig();
-  if (isManual("wb")) kelvin.value = Number(get("wb"));
+  await reload();
+  backend.onConfig(reload);
   pollState();
   pollPreview();
 });
@@ -316,7 +346,8 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <span class="badge" :class="badge.tone">{{ badge.text }}</span>
         <span class="phone">{{ state?.phone }}<template v-if="state?.phone">　{{ state.wifi ? "Wi-Fi" : "USB" }}</template></span>
         <span v-if="live" class="format">{{ state!.width }} × {{ state!.height }}　{{ state!.fps.toFixed(0) }} fps　{{ state!.mbps.toFixed(0) }} Mb/s</span>
-        <button class="gear" :aria-label="t.settings" :title="t.settings" @click="settings?.showModal()">
+        <button v-if="state?.installed" class="pause" :aria-pressed="state.paused" @click="setPaused(!state.paused)">{{ state.paused ? t.resume : t.pause }}</button>
+        <button class="gear" :aria-label="t.settings" :title="t.settings" @click="openSettings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path :d="GEAR" /></svg>
         </button>
       </header>
@@ -346,6 +377,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
           <h1>{{ message.title }}</h1>
           <p>{{ message.body }}</p>
           <button v-if="message.install" class="primary" :disabled="installing" @click="install">{{ installing ? t.waitingForWindows : t.install }}</button>
+          <button v-if="message.resume" class="primary" @click="setPaused(false)">{{ t.resume }}</button>
           <button v-if="message.pair" class="primary" @click="pair">{{ t.pairInstead }}</button>
         </div>
       </div>
@@ -434,7 +466,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
           <button class="primary" :disabled="!newName.trim()">{{ t.save }}</button>
         </form>
         <ul class="profiles">
-          <li><button :aria-pressed="!matches.length && same({}, config.controls)" @click="useProfile({})">{{ t.allAuto }}</button></li>
+          <li><button :aria-pressed="allAuto" @click="useProfile({})">{{ t.allAuto }}</button></li>
           <li v-for="p in config.profiles" :key="p.name">
             <button :aria-pressed="inUse(p)" :title="p.video ? undefined : t.oldProfile" @click="useProfile(p.controls, p.video)">{{ p.name }}</button>
             <button class="remove" :aria-label="`${t.remove} ${p.name}`" @click="removeProfile(p.name)">×</button>
@@ -461,6 +493,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener("blur", flush)
         <label class="row"><span>{{ t.language }}</span>
           <select v-model="config.language"><option value="auto">{{ t.system }}</option><option value="zh">繁體中文</option><option value="en">English</option></select>
         </label>
+        <label class="row"><span>{{ t.autostart }}</span><input v-model="autostart" type="checkbox" class="switch" @change="setAutostart" /></label>
       </div>
       <div class="group">
         <div class="row"><span>{{ t.version }} {{ state?.version }}</span>

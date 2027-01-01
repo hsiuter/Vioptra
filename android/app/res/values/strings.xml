@@ -7,8 +7,8 @@
     <string name="need_camera_help">Vioptra sends the camera picture to your computer. Allow the camera to continue.</string>
     <string name="off">Off</string>
     <string name="off_help">Your computer cannot reach the camera.</string>
-    <string name="ready">Ready</string>
-    <string name="ready_help">Paired with %1$s. Choose “Vioptra” as the camera in any program there. You can lock this phone.</string>
+    <string name="ready">Ready on Wi-Fi</string>
+    <string name="ready_help">Paired with %1$s. Choose “Vioptra” as the camera in any program there. You can lock this phone.\n\nWith a USB cable this app is not needed, and it does not show that the camera is in use.</string>
     <string name="live">Camera in use</string>
     <string name="live_help">%1$s is using the camera. You can switch apps or lock this phone.</string>
     <string name="scan">Scan code</string>

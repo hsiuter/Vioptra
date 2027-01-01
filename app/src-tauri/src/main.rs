@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::Response;
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewWindow, WindowEvent, Wry};
 use vioptra_host::live::{self, Control, Options, Way};
 use vioptra_host::orient::Turn;
 use vioptra_host::phone::Tools;
@@ -61,6 +61,8 @@ struct Config {
     /// Degrees clockwise: 0, 90, 180 or 270.
     rotate: u32,
     mirror: bool,
+    /// Kept, so that a restart does not turn the camera on; only `set_paused` changes it.
+    paused: bool,
     controls: Controls,
     profiles: Vec<Profile>,
     /// Lenses the phone listed last time, so they can be offered before the camera opens.
@@ -70,13 +72,30 @@ struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            language: "auto".into(), updates: true, way: Way::Auto, phone: String::new(), camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false,
+            language: "auto".into(), updates: true, way: Way::Auto, phone: String::new(), camera: "0".into(), size: "auto".into(), fps: 30, mbps: 0, rotate: 0, mirror: false, paused: false,
             controls: Default::default(), profiles: vec![], lenses: String::new(),
         }
     }
 }
 
 impl Config {
+    /// Everything that the profile does not name becomes automatic. An empty name means only that.
+    fn use_profile(&mut self, name: &str) {
+        let p = self.profiles.iter().find(|p| p.name == name).cloned();
+        if p.is_none() && !name.is_empty() {
+            return;
+        }
+        self.controls = ["iso", "shutter", "focus", "wb", "ev", "zoom"].map(|k| (k.into(), "auto".into())).into();
+        self.controls.insert("torch".into(), "0".into());
+        let Some(p) = p else { return };
+        self.controls.extend(p.controls);
+        if let Some(v) = p.video {
+            (self.camera, self.size, self.fps, self.mbps) = (v.camera, v.size, v.fps, v.mbps);
+            self.rotate = v.rotate.unwrap_or(self.rotate);
+            self.mirror = v.mirror.unwrap_or(self.mirror);
+        }
+    }
+
     fn options(&self) -> Result<Options, String> {
         let size = match self.size.as_str() {
             "auto" => None,
@@ -154,8 +173,9 @@ fn load_config(v: State<Vioptra>) -> Config {
 
 /// Applies a configuration at once; `save` also writes it to disk.
 #[tauri::command(async)]
-fn set_config(v: State<Vioptra>, config: Config, save: bool) -> Result<(), String> {
+fn set_config(v: State<Vioptra>, mut config: Config, save: bool) -> Result<(), String> {
     let mut held = v.config.lock().unwrap();
+    config.paused = held.paused;
     v.apply(&config, &held.controls)?;
     *held = config;
     if save { v.save(&held).map_err(|e| e.to_string()) } else { Ok(()) }
@@ -191,6 +211,7 @@ fn report(app: AppHandle, v: State<Vioptra>) -> String {
         format!("Phones to choose from: {}, chosen: {}", or_none(&s.phones.join(", ")), if c.phone.is_empty() { "first" } else { &c.phone }),
         format!("Phone app: {}", or_none(&s.app)),
         format!("Chosen: connection {:?}, lens {}, {} at {} fps, {} Mb/s (0 = auto), turned {}, mirrored {}", c.way, c.camera, c.size, c.fps, c.mbps, c.rotate, c.mirror),
+        format!("Paused: {}, starts with Windows: {}", s.paused, setup::starts_with_windows()),
         format!("Controls: {}", or_none(&controls.join(" "))),
         format!("Picture: {}x{}, {:.1} fps, {:.1} Mb/s, used by a program: {}, slow Wi-Fi: {}", s.width, s.height, s.fps, s.mbps, s.in_use, s.slow),
         format!("Lens: {}", or_none(&s.info)),
@@ -264,15 +285,106 @@ fn install_app(v: State<Vioptra>) -> Result<(), String> {
     })
 }
 
+/// What the tray menu says; the window knows the language, the lens names and what is in use.
+#[derive(Clone, Deserialize)]
+struct Words {
+    open: String,
+    quit: String,
+    pause: String,
+    profiles: String,
+    lenses: String,
+    all_auto: String,
+    /// Names of the profiles in use; "" stands for everything automatic.
+    used: Vec<String>,
+    /// Number and name of each lens, and which one is in use.
+    lens_list: Vec<(String, String)>,
+    lens: String,
+}
+
 struct Tray {
-    open: MenuItem<Wry>,
-    quit: MenuItem<Wry>,
+    icon: TrayIcon<Wry>,
+    words: Mutex<Words>,
+}
+
+/// Builds the menu anew. Also undoes the tick that Windows itself sets on a clicked entry.
+fn fill_tray(app: &AppHandle) -> tauri::Result<()> {
+    let (tray, v) = (app.state::<Tray>(), app.state::<Vioptra>());
+    let w = tray.words.lock().unwrap().clone();
+    let names: Vec<String> = v.config.lock().unwrap().profiles.iter().map(|p| p.name.clone()).collect();
+    let paused = v.control.paused();
+    // A single & would underline the next letter.
+    let tick = |id: String, name: &str, on| CheckMenuItem::with_id(app, id, name.replace('&', "&&"), true, on, None::<&str>);
+    let profiles = Submenu::new(app, &w.profiles, true)?;
+    profiles.append(&tick("profile:".into(), &w.all_auto, w.used.iter().any(|u| u.is_empty()))?)?;
+    for n in &names {
+        profiles.append(&tick(format!("profile:{n}"), n, w.used.contains(n))?)?;
+    }
+    let lenses = Submenu::new(app, &w.lenses, !w.lens_list.is_empty())?;
+    for (id, name) in &w.lens_list {
+        lenses.append(&tick(format!("lens:{id}"), name, *id == w.lens)?)?;
+    }
+    let line = || PredefinedMenuItem::separator(app);
+    let menu = Menu::with_items(app, &[
+        &MenuItem::with_id(app, "open", &w.open, true, None::<&str>)?,
+        &tick("pause".into(), &w.pause, paused)?,
+        &line()?, &profiles, &lenses, &line()?,
+        &MenuItem::with_id(app, "quit", &w.quit, true, None::<&str>)?,
+    ])?;
+    tray.icon.set_menu(Some(menu))?;
+    tray.icon.set_tooltip(Some(if paused { format!("Vioptra: {}", w.pause) } else { "Vioptra".into() }))
 }
 
 #[tauri::command]
-fn set_tray(tray: State<Tray>, open: &str, quit: &str) -> tauri::Result<()> {
-    tray.open.set_text(open)?;
-    tray.quit.set_text(quit)
+fn set_tray(app: AppHandle, tray: State<Tray>, words: Words) -> tauri::Result<()> {
+    *tray.words.lock().unwrap() = words;
+    fill_tray(&app)
+}
+
+/// Changes the configuration from outside the window, which then reads it again.
+fn change(app: &AppHandle, f: impl FnOnce(&mut Config)) -> Result<(), String> {
+    let v = app.state::<Vioptra>();
+    {
+        let mut held = v.config.lock().unwrap();
+        let mut new = held.clone();
+        f(&mut new);
+        v.apply(&new, &held.controls)?;
+        *held = new;
+        v.save(&held).map_err(|e| e.to_string())?;
+    }
+    app.emit("config", ()).map_err(|e| e.to_string())
+}
+
+/// Turns the camera off at once, whatever else goes wrong, and keeps it off after a restart.
+#[tauri::command]
+fn set_paused(app: AppHandle, on: bool) -> Result<(), String> {
+    app.state::<Vioptra>().control.set_paused(on);
+    let r = change(&app, |c| c.paused = on);
+    fill_tray(&app).map_err(|e| e.to_string())?;
+    r
+}
+
+fn on_tray(app: &AppHandle, id: &str) {
+    let r = match id.split_once(':') {
+        None if id == "quit" => return app.exit(0),
+        None if id == "pause" => set_paused(app.clone(), !app.state::<Vioptra>().control.paused()),
+        Some(("profile", name)) => change(app, |c| c.use_profile(name)),
+        Some(("lens", lens)) => change(app, |c| c.camera = lens.into()),
+        _ => return show(app),
+    };
+    if let Err(e) = r {
+        app.state::<Vioptra>().control.fail(&e);
+    }
+    let _ = fill_tray(app);
+}
+
+#[tauri::command]
+fn autostart() -> bool {
+    setup::starts_with_windows()
+}
+
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<(), String> {
+    setup::start_with_windows(on).map_err(|e| e.to_string())
 }
 
 fn show(app: &AppHandle) {
@@ -303,6 +415,11 @@ fn engine(c: &Control) {
     }
 }
 
+/// Started by Windows at sign-in, to wait in the tray.
+fn hidden(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter().any(|a| a == "--hidden")
+}
+
 fn main() {
     // Used by the installer, which already runs as administrator, and by the window's own button.
     match std::env::args().nth(1).as_deref() {
@@ -319,8 +436,8 @@ fn main() {
     let c = control.clone();
     let mut thread = None;
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
-        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, report, set_tray, install_app, pair_start, pair_state, pair_stop, unpair, update::check_update, update::install_update])
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| if !hidden(args) { show(app) }))
+        .invoke_handler(tauri::generate_handler![state, load_config, set_config, preview, install, report, set_tray, set_paused, autostart, set_autostart, install_app, pair_start, pair_state, pair_stop, unpair, update::check_update, update::install_update])
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
@@ -333,18 +450,15 @@ fn main() {
             let config: Config = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
             let v = Vioptra { control: c, pairing: Default::default(), config: Mutex::new(config.clone()), file };
             let _ = v.apply(&config, &Controls::new());
+            v.control.set_paused(config.paused);
             app.manage(v);
             app.manage(update::Updates::default());
             let handle = app.handle().clone();
             update::watch(handle.clone(), move || handle.state::<Vioptra>().config.lock().unwrap().updates);
 
-            let open = MenuItem::with_id(app, "open", "Open Vioptra", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let mut tray = TrayIconBuilder::new()
-                .tooltip("Vioptra")
-                .menu(&Menu::with_items(app, &[&open, &quit])?)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, e| if e.id() == "quit" { app.exit(0) } else { show(app) })
+                .on_menu_event(|app, e| on_tray(app, e.id().as_ref()))
                 .on_tray_icon_event(|t, e| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
                         show(t.app_handle());
@@ -353,8 +467,16 @@ fn main() {
             if let Some(i) = app.default_window_icon() {
                 tray = tray.icon(i.clone());
             }
-            tray.build(app)?;
-            app.manage(Tray { open, quit });
+            // Until the window has loaded and says it in the right language.
+            let words = Words {
+                open: "Open Vioptra".into(), quit: "Quit".into(), pause: "Pause".into(), profiles: "Profiles".into(), lenses: "Lens".into(),
+                all_auto: "All automatic".into(), used: vec![], lens_list: vec![], lens: String::new(),
+            };
+            app.manage(Tray { icon: tray.build(app)?, words: Mutex::new(words) });
+            fill_tray(app.handle())?;
+            if !hidden(std::env::args()) {
+                show(app.handle());
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -393,6 +515,20 @@ mod tests {
         assert_eq!((c.profiles[0].name.as_str(), &c.profiles[0].video, c.fps), ("60", &None, 60));
         let c: Config = serde_json::from_str(r#"{"profiles":[{"name":"b","controls":{},"video":{"camera":"0","size":"auto","fps":30,"mbps":0}}]}"#).unwrap();
         assert_eq!(c.profiles[0].video.as_ref().map(|v| (v.rotate, v.mirror)), Some((None, None)));
+    }
+
+    #[test]
+    fn a_profile_replaces_the_controls() {
+        let video = Video { camera: "2".into(), size: "auto".into(), fps: 60, mbps: 8, rotate: None, mirror: Some(true) };
+        let p = |name: &str, video| Profile { name: name.into(), controls: [("iso".to_string(), "400".to_string())].into(), video };
+        let mut c = Config { rotate: 180, controls: [("zoom".to_string(), "2".to_string())].into(), profiles: vec![p("a", Some(video)), p("b", None)], ..Default::default() };
+        c.use_profile("gone");
+        assert_eq!(c.controls["zoom"], "2");
+        c.use_profile("a");
+        assert_eq!((c.controls["iso"].as_str(), c.controls["zoom"].as_str(), c.camera.as_str(), c.fps, c.rotate, c.mirror), ("400", "auto", "2", 60, 180, true));
+        c.use_profile("");
+        assert_eq!((c.controls["iso"].as_str(), c.controls["torch"].as_str(), c.camera.as_str()), ("auto", "0", "2"));
+        assert!(c.controls.iter().all(|(k, v)| settings::valid(k, v)));
     }
 
     #[test]
