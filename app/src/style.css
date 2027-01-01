@@ -95,7 +95,7 @@ ol { padding-left: 22px; display: grid; gap: 6px; color: var(--dim); text-align:
 
 aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 4px 18px 14px; }
 aside .note { background: var(--bg); margin: 12px 0 0; }
-.control { padding: 13px 0; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.control { padding: 13px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .control:last-child { border-bottom: 0; }
 .head { display: flex; align-items: center; gap: 10px; min-height: 30px; }
 .head output { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dim); font-size: 13px; white-space: nowrap; }

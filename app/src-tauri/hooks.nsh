@@ -25,6 +25,11 @@
   ${If} $0 != 0
     MessageBox MB_ICONEXCLAMATION "The camera could not be registered. Open Vioptra and press Install. / 無法登記攝影機，請開啟 Vioptra 後按「安裝」。" /SD IDOK
   ${EndIf}
+  ; The taskbar keeps showing the icon of the version before until Windows is told that it changed:
+  ; SHCNE_UPDATEITEM for the program and its shortcut, then SHCNE_ASSOCCHANGED.
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x1005, w "$INSTDIR\vioptra-app.exe", p 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x1005, w "$SMPROGRAMS\${PRODUCTNAME}.lnk", p 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
